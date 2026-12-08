@@ -1,0 +1,4 @@
+# Reserved for the first Swift package. No Swift source exists in this scaffold.
+--swiftversion 6
+--indent 4
+--linebreaks lf

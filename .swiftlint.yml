@@ -1,0 +1,7 @@
+# Reserved for the first Swift package; install pinned tooling on macOS then.
+included:
+  - ios-app
+excluded:
+  - ios-app/.build
+  - ios-app/DerivedData
+strict: true
