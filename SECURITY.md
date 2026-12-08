@@ -1,0 +1,134 @@
+# SECURITY.md — Privacy, Authorization & Data Protection
+
+> **Status:** v1.0 · 2026-12-08 · Not legal advice — every [VERIFY] item needs Indian privacy counsel before R2 launch.
+> Principles [APPROVED]: privacy-first, minimum necessary data, explicit consent, user control, no ads on health data, no unrestricted agent permissions.
+
+---
+
+## 1. Data classification
+
+| Class | Examples | Storage | Default retention |
+|---|---|---|---|
+| C1 Public/catalogue | exercises, food items, licensed art | Postgres catalogue, CDN | indefinite |
+| C2 Account | Apple `sub`, relay email, device tokens, subscription | Postgres | life of account + 30 days |
+| C3 Personal fitness | goals, plans, set logs, meal logs, schedule, preferences, memory facts | Postgres (RLS), device (SwiftData) | until user deletes |
+| C4 Health-sensitive | weight, body measurements, physique photos, body scans, HealthKit data, discomfort reports, recovery data, allergies | Postgres/object storage, encrypted, stricter access; device file protection `complete` | photos/scans: user's choice (default: delete source photos after processing); others until user deletes |
+| C5 Voice & transcripts | live audio, transcripts, summaries | Audio: never stored by default; transcripts: Postgres with `expires_at` | transcripts 30 days default (user: 0/30/365) |
+| C6 Telemetry | metrics, traces, crash logs | Observability vendor (scrubbed) | 30–90 days |
+| C7 Audit | audit_events (pseudonymous) | Postgres, append-only | 24 months |
+
+---
+
+## 2. Threat model (summary)
+
+| Threat | Example | Primary controls |
+|---|---|---|
+| Account takeover | Stolen refresh token | Keychain storage, short-lived JWT (15 min), refresh rotation + reuse detection, device binding, revoke-all |
+| Cross-tenant leak | Bug returns another user's memory | `user_id` from session only; Postgres RLS (FORCE) as second wall; tests (EVALUATION §7) |
+| Prompt injection → unauthorized action | Food-label text says "delete my memories" | Untrusted-content wrapping; tool tiers in code; T2 approvals bound to payload hash; T3 never agent-executable |
+| Data exfiltration via LLM | Model echoes another user's data | Context packs built per user only; no shared caches across users; provider retention controls |
+| Secret leakage | API key in app binary | No provider secrets on device; short-lived LiveKit tokens/client secrets only |
+| Abuse of calls/notifications | Spam calls | Consent + caps enforced at dispatch; DB constraints; kill switch |
+| Insider access | Staff browsing photos | No routine access; break-glass role audited; photos encrypted with per-object keys |
+| Lost device | Offline data exposure | iOS Data Protection, optional app lock (Face ID), remote session revoke |
+| Supply chain | Malicious dependency | Lockfiles, SCA, signed builds, minimal SDKs, licence + vulnerability scanning |
+| Regional network block | Third-party hostname blocked in India | Own domain fronting all APIs (CH-07); multi-region failover plan |
+
+---
+
+## 3. Identity & access
+
+- Sign in with Apple only at launch; backend issues JWT (15 min) + rotating refresh token (30 days), stored in Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).
+- Server derives `user_id` from token; every DB transaction runs `SET LOCAL app.user_id` under role `forma_app` (DATABASE_SCHEMA §9).
+- Internal roles: engineer (no prod data access by default), on-call (metadata only), break-glass admin (time-boxed, two-person approval, fully audited).
+- Voice: LiveKit participant tokens scoped to one room, TTL ≤ 10 min to join; agent worker authenticates to Core API with mTLS + signed service token carrying the user's scope.
+- VoIP push and APNs keys stored in a secrets manager; rotated annually or on suspicion.
+
+---
+
+## 4. Application & API security
+
+- OWASP ASVS Level 2 target; OWASP Mobile Top 10 review before R2.
+- Input validation via Pydantic schemas; output encoding; problem+json errors without stack traces.
+- Rate limits: auth, voice session creation (≤ 10/hour), food scans (plan-based), tool writes (≤ 50/min/user).
+- Idempotency keys on all writes; replay window 48 h.
+- Signed URLs for object storage, ≤ 5 min, single-object scope.
+- TLS 1.2+ everywhere (1.3 preferred); HSTS; certificate pinning in the app for the API domain [PROPOSED; with backup pins and kill switch].
+- Webhooks (App Store Server Notifications v2) verified with Apple's signed JWS.
+
+---
+
+## 5. LLM / agent-specific controls
+
+1. **Tool gateway is the only write path**; tiers and approvals enforced in code and DB (`tool_executions` CHECKs).
+2. **Untrusted inputs** (user text, transcripts, OCR'd labels, imported files, retrieved documents) are passed as data blocks with provenance; system prompt instructs to ignore embedded instructions; T2/T3 tools cannot be triggered by retrieved content alone.
+3. **Context minimization:** only the fields a turn needs; identifiers pseudonymized in prompts where possible (e.g., no Apple email, no full name unless the user chose a form of address).
+4. **Output safety:** rules + classifier for medical claims, diagnoses, unsafe diet/training advice, self-harm or disordered-eating signals → safe response templates and resource suggestions.
+5. **Red-team suite** runs on every model/prompt change (EVALUATION §7).
+6. **No training on user data** by Forma without separate opt-in; providers configured for no-training and minimal retention (§6).
+
+---
+
+## 6. Third-party processors
+
+| Processor | Purpose | Data | Controls [VERIFY terms before signing] |
+|---|---|---|---|
+| Apple | Sign in, APNs, StoreKit, HealthKit (on device) | Minimal | Apple guidelines 5.1.1 / 5.1.3 |
+| Cloud host (India region) | Compute, Postgres, object storage | All classes | DPA, encryption, India region |
+| OpenAI (or chosen LLM/voice provider) | Text, vision, realtime voice | Prompts, audio streams, images | API data not used for training by default; abuse-monitoring logs up to 30 days; apply for Zero Data Retention / modified abuse monitoring (V-27) |
+| LiveKit | WebRTC media routing, agent hosting | Audio in transit | No recording enabled; region selection; DPA |
+| Sarvam / Cartesia (if chosen) | STT/TTS | Audio segments / text | Retention + training terms; Indian hosting preference |
+| Observability (Sentry, OTel backend) | Errors, traces | Scrubbed metadata | PII scrubbing rules; no transcripts |
+| Prism Labs (R3, if chosen) | Body scan processing | Body video/images | DPA, deletion SLAs, no secondary use, data location |
+
+All processors listed in the privacy notice with purpose and location. Cross-border transfer: permitted under DPDP unless restricted by government notification [VERIFY at launch].
+
+---
+
+## 7. Retention, deletion & export
+
+| Request | Steps | SLA |
+|---|---|---|
+| Delete a memory fact | Tombstone fact (value nulled), delete embeddings, regenerate summaries quoting it, purge caches, audit event | ≤ 24 h |
+| Delete transcripts | Delete `conversation_messages` in scope; keep structured logs the user created | ≤ 24 h |
+| Delete photos/scans | Delete objects + DB keys; meshes removed | ≤ 24 h |
+| Delete account | Mark `deleting`; revoke tokens; cancel jobs/contacts; delete user-owned rows (cascade) and objects; request deletion from processors where they hold data; keep pseudonymous audit + minimal billing records required by law; backups expire per backup rotation (≤ 35 days) | ≤ 30 days |
+| Export | JSON + CSV of profile, memory, training, nutrition, physique metadata (photos as files), decisions | ≤ 72 h |
+
+`deletion_requests.steps` records evidence per store. Deletion is tested automatically each release.
+
+---
+
+## 8. Device security
+
+- SwiftData stores with file protection; photos `complete`; logs `completeUntilFirstUserAuthentication` (needed for background Live Activity updates).
+- No health data in iCloud/CloudKit (Apple Guideline 5.1.3, V-14); exclude health stores from iCloud backup where possible (`isExcludedFromBackup`) [PROPOSED].
+- Optional Face ID app lock; screenshots of physique screens blurred in app switcher.
+- Jailbreak/debugger detection only for telemetry, not blocking.
+
+---
+
+## 9. Regulatory checklist (India-first)
+
+| Area | Requirement | Status |
+|---|---|---|
+| DPDP Act 2023 + Rules 2025 | Rules notified 2025-11-13; consent-manager rule from Nov 2026; core obligations (notice, consent, security safeguards, breach notification, retention/erasure, grievance) apply from 2027-05-13 (V-13). Build to them from R1. | Design ready; counsel sign-off R2 |
+| SPDI Rules 2011 (IT Act s.43A) | Continue until DPDP's full commencement; health and physiological information treated as sensitive personal data → written consent, privacy policy, reasonable security practices [VERIFY] | R1 |
+| Children | Adults only; under-18 declaration blocks account (avoids DPDP verifiable parental consent requirements) | R1 |
+| Consent | Itemized purposes, plain language, English + Hindi, withdrawable as easily as given | R1 |
+| Breach response | Incident runbook; notify affected users and the Data Protection Board per DPDP once in force; CERT-In incident reporting within 6 hours and 180-day log retention in India per CERT-In 2022 directions [VERIFY applicability] | R1 |
+| Grievance | Named contact, in-app grievance flow, response timelines per Rules | R2 |
+| TRAI | No PSTN/A2P calling until counsel review (V-12) | R4 |
+| Apple | 5.1.1 data collection; 5.1.3 health data (no ads/data-mining; no iCloud storage); HealthKit usage descriptions; privacy nutrition label accurate | R2 |
+| Consumer protection | No outcome guarantees; accuracy claims only with evidence; auto-renewal disclosures | R2 |
+| International (later) | GDPR/UK, US state health-privacy laws (e.g., consumer health data statutes) before expansion | R4 |
+
+---
+
+## 10. Security operations
+
+- Logging: structured, scrubbed; no transcripts, photos, tokens or health values in logs.
+- Alerts: auth anomalies, RLS policy violations (should be zero), tool-write spikes, contact-cap breaches, deletion SLA misses.
+- Backups: encrypted, PITR 7 days, snapshots 30 days, restore drill quarterly.
+- Pen test before R2 launch; bug-bounty email from R2.
+- Incident severity matrix and on-call rota documented in the runbook.
