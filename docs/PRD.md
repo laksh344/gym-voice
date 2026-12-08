@@ -95,7 +95,7 @@ Medical diagnosis or treatment · users under 18 · interactive 3D exercise anim
 | FR-VOI-002 | Interruption stops agent audio ≤ 250 ms (target) and discards the outdated response. | P0 | R1 | APPROVED |
 | FR-VOI-003 | First audible response ≤ 900 ms median / ≤ 2 s p95 for simple turns on good networks (VOICE_ENGINE §7). | P0 | R1 | APPROVED |
 | FR-VOI-004 | English, Hindi, Hinglish understanding and speech; correct pronunciation of exercise names, Indian dishes, units. | P0 | R1 | APPROVED |
-| FR-VOI-005 | **Gym Mode**: hands-free in-workout voice using on-device VAD gating and push-to-talk option; logs sets, answers "what's next", runs rest timer. | P0 | R2 | PROPOSED (CH-03) |
+| FR-VOI-005 | **Gym Mode**: hands-free in-workout voice using on-device VAD gating and push-to-talk option; logs sets, answers "what's next", runs rest timer. | P0 | R2 | APPROVED (CH-03, D-009) |
 | FR-VOI-006 | Voice notes and smart dictation (async transcription) for logs and messages; never invent unreported values. | P0 | R1 | APPROVED |
 | FR-VOI-007 | Voice onboarding (FR-ONB-001). | P0 | R1 | APPROVED |
 | FR-VOI-008 | Incoming authorized VoIP calls via CallKit (ACC area). | P0 | R2 | APPROVED |
@@ -220,7 +220,7 @@ International: Pro ~$9.99, Elite ~$14.99 (hypotheses).
 
 ## 7. Open questions for the founder
 
-1. Approve iOS 26 minimum (D-004)?
-2. Approve Coach Call / Gym Mode split and voice caps (D-005, D-007)?
+1. ~~Approve iOS 26 minimum (D-004)?~~ Resolved: approved in D-008.
+2. Approve monthly voice caps (D-007)? The Coach Call / Gym Mode split (D-005) was approved in D-009.
 3. Body-scan path for R3: buy (Prism Labs SDK, quote needed) vs build (SAM 3D Body + MHR) — decide after R0 quote and R2 data.
 4. Brand name and trademark search for "Forma" in India (class 9/41/44) [VERIFY].

@@ -21,7 +21,7 @@
 | Smart dictation / voice notes | Async: record → server STT → structured extraction | R1 | APPROVED |
 | Voice onboarding | Coach Call | R1 | APPROVED |
 | Live conversation ("Call Coach") | **Coach Call** — full-duplex speech-to-speech | R1 | APPROVED |
-| In-ear workout coaching | **Gym Mode** — hands-free, VAD-gated cascade | R2 | PROPOSED (CH-03) |
+| In-ear workout coaching | **Gym Mode** — hands-free, VAD-gated cascade | R2 | APPROVED (CH-03, D-009) |
 | Incoming internet call from the agent | Coach Call over CallKit/PushKit | R2 | APPROVED |
 | Real phone-number call | PSTN | R4 | DEFERRED (CH-04) |
 
@@ -58,7 +58,7 @@ Why a server-side agent worker (ADR-004): tool calls, memory retrieval and permi
 
 ---
 
-## 4. Gym Mode (hands-free, cost-efficient) [PROPOSED]
+## 4. Gym Mode (hands-free, cost-efficient) [APPROVED — D-009]
 
 **Why:** an hour-long open-mic speech-to-speech session bills continuously, while a lifter speaks ~2 minutes per workout. Realtime per-minute products bill the whole session, silence included (V-01).
 

@@ -34,7 +34,7 @@ Rules: the iPhone never holds provider secrets and never talks to third-party Ba
 
 | ADR | Decision | Status | Rationale / alternatives |
 |---|---|---|---|
-| ADR-001 | iOS deployment target **26.0**; Swift 6 language mode | PROPOSED (D-004) | AlarmKit, SpeechAnalyzer are iOS 26+; iOS 26 ≈ 79% of active iPhones by June 2026. Alt: iOS 18 with availability gates (§3.2). |
+| ADR-001 | iOS deployment target **26.0**; Swift 6 language mode | APPROVED (D-008) | AlarmKit, SpeechAnalyzer are iOS 26+; iOS 26 ≈ 79% of active iPhones by June 2026. Alt: iOS 18 with availability gates (§3.2). |
 | ADR-002 | Backend = **modular monolith** (FastAPI) + separately scalable voice worker and GPU workers | APPROVED | Avoid microservices/Kubernetes before scale. |
 | ADR-003 | **PostgreSQL 17 + pgvector**, managed, India region (AWS RDS ap-south-1, or Supabase/Neon Mumbai) behind Forma's own API; no client-side BaaS SDKs | PROPOSED | Supabase domains were ISP-blocked in India in Feb 2026; owning the domain removes that single point of failure. Postgres 18 acceptable once the managed provider supports pgvector on it. |
 | ADR-004 | Voice: **LiveKit (WebRTC) + LiveKit Agents worker** hosting a speech-to-speech model; provider adapters for OpenAI Realtime, Gemini Live and a cascaded Sarvam/Cartesia pipeline | PROPOSED | Server-side agent keeps tools/context/secrets on the backend and lets us swap providers (models are discontinued on ~12-month horizons). Alt: direct client↔OpenAI WebRTC with client secrets (simpler, but tool execution must still be server-side). Final choice after R0 benchmark. |
