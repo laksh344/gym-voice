@@ -4,10 +4,8 @@ UV ?= uv
 RUN = $(UV) run --locked --all-packages
 
 ALEMBIC = $(RUN) alembic -c backend/alembic.ini
-# Local Docker defaults (see .env.example); CI and .env override them.
-FORMA_DATABASE_URL ?= postgresql+asyncpg://forma:forma@127.0.0.1:5432/forma
-FORMA_TEST_ADMIN_URL ?= postgresql+asyncpg://forma:forma@127.0.0.1:5432/postgres
-export FORMA_DATABASE_URL FORMA_TEST_ADMIN_URL
+# Database settings are deliberately not set here. docker compose and the Python
+# processes both read FORMA_DB_* from .env (shell values win), so they always agree.
 
 .PHONY: help backend-setup backend-run backend-test backend-typecheck lint lint-python lint-swift format hooks-install hooks-check licence-check schema-sql db-up db-down db-reset db-migrate db-test-migrations eval-smoke ios-test
 

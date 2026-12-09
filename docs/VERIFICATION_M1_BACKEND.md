@@ -81,6 +81,23 @@ passed "Linux scaffold checks" for `d393462` on PR #3, including
 `Running upgrade -> 0001_initial`, the drift check and 17 integration tests against
 the Postgres service container. Check the PR's latest run after later commits.
 
+## Review fixes (after `aa59970`)
+
+A review of `aa59970` reproduced five issues. Each now has a regression test, and
+each new test was run against the old code (`d393462`): all 11 failed there and
+pass on the fix.
+
+| # | Issue | Fix | Regression tests |
+|---|---|---|---|
+| P1 | Downgrade dropped every table in `public` | Drops only the tables and functions parsed from 0001's SQL, `RESTRICT`, no `CASCADE`. This also fixed a leftover `forbid_mutation()` function the old downgrade never removed | `test_downgrade_preserves_unrelated_objects`, `test_downgrade_refuses_to_cascade_into_unrelated_objects`, round trip now checks functions |
+| P2 | Makefile exported DB URLs over `.env` | Makefile sets no DB settings; Settings builds URLs from the `FORMA_DB_*` values compose also reads. Shell > `.env` > defaults | `test_settings_build_database_url_from_env_file`, `test_shell_environment_overrides_env_file`, `test_make_does_not_inject_database_settings`; manual: `.env` with port 65432 → compose publishes 65432 and `make db-migrate` connects to 65432 |
+| P2 | Client `X-Request-ID` logged verbatim | Request ID is always a server-generated UUID; client value ignored and replaced in the response | `test_client_request_id_is_never_used` |
+| P2 | Validation `loc`/`msg` could echo input | `loc` keeps only list indexes and names declared in the app's OpenAPI schema (else `*`); `msg` and `type` come from a fixed table | `test_validation_error_redacts_client_supplied_dict_keys`, `test_validation_error_never_returns_validator_messages` |
+| P2 | HTTP exception headers dropped | Problem responses keep `exc.headers` (e.g. `Allow`, `WWW-Authenticate`, `Retry-After`) | `test_http_exception_headers_are_preserved` |
+
+After the fixes: lint clean, strict Pyright 0 errors, 36 unit/tooling tests and 19
+database tests passed, licence check and hooks passed.
+
 ## Remaining scope
 
 Auth (Sign in with Apple, JWT, API login role with `forma_app` membership), consent,

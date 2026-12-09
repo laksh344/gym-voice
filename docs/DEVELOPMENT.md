@@ -93,15 +93,24 @@ make backend-run         # http://127.0.0.1:8000/health/ready
 ```
 
 Credentials in `docker-compose.yml` and `.env.example` are throwaway local defaults.
-Set `FORMA_DB_PORT` if 5432 is taken, and update both URLs in `.env` to match.
+Database settings have one source: `FORMA_DB_HOST/PORT/USER/PASSWORD/NAME`, read by
+both `docker compose` and the backend (app, Alembic, tests) from `.env`, with values
+exported in your shell taking precedence. The Makefile sets none of them. To move off
+port 5432, set only `FORMA_DB_PORT` in `.env`. `FORMA_DATABASE_URL` and
+`FORMA_TEST_ADMIN_URL` are optional full-URL overrides, used by CI.
 
 Migration 0001 is generated, never hand-edited: DATABASE_SCHEMA.md's `sql` blocks,
 concatenated in order, are written to `backend/migrations/sql/0001_initial.sql` by
 `make schema-sql`. A test fails if the two differ. Schema changes after 0001 are new
 Alembic revisions (expand → migrate → contract, AGENTS.md section 5).
 
-Integration tests create a database named `forma_test_<random>` on the server in
-`FORMA_TEST_ADMIN_URL`, migrate it, and drop it at the end. Each test runs in a
+Downgrading 0001 drops only the tables and functions it created (parsed from its SQL),
+without `CASCADE`. If an unrelated object depends on one of them, the downgrade fails
+and rolls back rather than deleting it. Extensions and the cluster-wide `forma_app`
+role are kept because they may predate the migration.
+
+Integration tests create a database named `forma_test_<random>` on the server from
+`FORMA_TEST_ADMIN_URL` (or the `FORMA_DB_*` settings), migrate it, and drop it at the end. Each test runs in a
 rolled-back transaction as role `forma_app` with `app.user_id` set, as the API will.
 They fail, rather than skip, when the database is not reachable.
 

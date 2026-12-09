@@ -36,6 +36,29 @@ def _count_tables(dsn: str) -> int:
     return int(rows[0]["n"])
 
 
+def _execute(dsn: str, sql: str) -> None:
+    async def run() -> None:
+        conn = await asyncpg.connect(dsn)
+        try:
+            await conn.execute(sql)
+        finally:
+            await conn.close()
+
+    asyncio.run(run())
+
+
+def _owned_functions(dsn: str) -> set[str]:
+    rows = asyncio.run(
+        _fetch(
+            dsn,
+            "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+            " WHERE n.nspname = 'public'"
+            " AND p.proname IN ('app_current_user_id', 'set_updated_at', 'forbid_mutation')",
+        )
+    )
+    return {row["proname"] for row in rows}
+
+
 def test_upgrade_downgrade_upgrade_round_trip(
     make_database: Callable[[], str], alembic_config_for: Callable[[str], Config]
 ) -> None:
@@ -44,12 +67,53 @@ def test_upgrade_downgrade_upgrade_round_trip(
 
     command.upgrade(cfg, "head")
     assert _count_tables(dsn) == EXPECTED_TABLES
+    assert _owned_functions(dsn) == {"app_current_user_id", "set_updated_at", "forbid_mutation"}
 
     command.downgrade(cfg, "base")
     assert _count_tables(dsn) == 0
+    assert _owned_functions(dsn) == set()
 
     command.upgrade(cfg, "head")
     assert _count_tables(dsn) == EXPECTED_TABLES
+
+
+def test_downgrade_preserves_unrelated_objects(
+    make_database: Callable[[], str], alembic_config_for: Callable[[str], Config]
+) -> None:
+    dsn = make_database()
+    cfg = alembic_config_for(dsn)
+    _execute(
+        dsn,
+        "CREATE TABLE unrelated_notes (id int PRIMARY KEY, body text NOT NULL);"
+        " INSERT INTO unrelated_notes VALUES (1, 'keep me');"
+        " CREATE FUNCTION unrelated_answer() RETURNS int LANGUAGE sql AS 'SELECT 42';",
+    )
+
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "base")
+
+    rows = asyncio.run(_fetch(dsn, "SELECT id, body FROM unrelated_notes"))
+    assert [(r["id"], r["body"]) for r in rows] == [(1, "keep me")]
+    assert asyncio.run(_fetch(dsn, "SELECT unrelated_answer() AS a"))[0]["a"] == 42
+    assert _count_tables(dsn) == 1  # only unrelated_notes is left
+    assert _owned_functions(dsn) == set()
+
+
+def test_downgrade_refuses_to_cascade_into_unrelated_objects(
+    make_database: Callable[[], str], alembic_config_for: Callable[[str], Config]
+) -> None:
+    dsn = make_database()
+    cfg = alembic_config_for(dsn)
+    command.upgrade(cfg, "head")
+    # An object outside 0001 that depends on a 0001 table.
+    _execute(dsn, "CREATE VIEW unrelated_user_ids AS SELECT id FROM users;")
+
+    with pytest.raises(asyncpg.DependentObjectsStillExistError):
+        command.downgrade(cfg, "base")
+
+    # The failed downgrade rolled back: schema and the dependent view are intact.
+    assert _count_tables(dsn) == EXPECTED_TABLES
+    assert asyncio.run(_fetch(dsn, "SELECT count(*) AS n FROM unrelated_user_ids"))[0]["n"] == 0
 
 
 def test_schema_shape_matches_review(migrated_dsn: str) -> None:

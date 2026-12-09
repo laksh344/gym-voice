@@ -8,6 +8,7 @@ Revises:
 Create Date: 2026-12-09
 """
 
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,8 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 SQL_FILE = Path(__file__).resolve().parents[1] / "sql" / "0001_initial.sql"
+_TABLE = re.compile(r"^CREATE TABLE (\w+) \(", re.MULTILINE)
+_FUNCTION = re.compile(r"^CREATE OR REPLACE FUNCTION (\w+)\(([^)]*)\)", re.MULTILINE)
 
 
 def _execute_script(sql: str) -> None:
@@ -30,34 +33,37 @@ def _execute_script(sql: str) -> None:
     await_only(driver_connection.execute(sql))
 
 
+def owned_objects(sql: str) -> tuple[list[str], list[str]]:
+    """Tables and function signatures this migration creates, in creation order."""
+    tables = _TABLE.findall(sql)
+    functions = [f"{name}({args})" for name, args in _FUNCTION.findall(sql)]
+    return tables, functions
+
+
 def upgrade() -> None:
     _execute_script(SQL_FILE.read_text(encoding="utf-8"))
 
 
 def downgrade() -> None:
-    # Drop everything 0001 created in this database, keeping alembic_version.
-    # The forma_app role is cluster-wide and created IF NOT EXISTS, so it is left in
-    # place (other databases on the cluster may still hold grants to it).
-    _execute_script(
-        """
-        DO $$
-        DECLARE t text;
-        BEGIN
-          FOR t IN SELECT tablename FROM pg_tables
-                   WHERE schemaname = 'public' AND tablename <> 'alembic_version'
-          LOOP
-            EXECUTE format('DROP TABLE IF EXISTS %I CASCADE', t);
-          END LOOP;
-        END $$;
-        DROP FUNCTION IF EXISTS set_updated_at();
-        DROP FUNCTION IF EXISTS app_current_user_id();
-        DROP EXTENSION IF EXISTS btree_gist;
-        DROP EXTENSION IF EXISTS vector;
-        DO $$
-        BEGIN
-          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'forma_app') THEN
-            REVOKE ALL ON SCHEMA public FROM forma_app;
-          END IF;
-        END $$;
-        """
-    )
+    """Drop only what 0001 created.
+
+    - Tables and functions are named explicitly (parsed from the migration SQL) and
+      dropped without CASCADE: if an unrelated object depends on one of them, the
+      downgrade fails loudly instead of deleting it. Indexes, policies, triggers and
+      grants on these tables go with them.
+    - Extensions (vector, btree_gist) are kept: 0001 creates them IF NOT EXISTS, so
+      they may predate it, and other objects may use them.
+    - The forma_app role is cluster-wide and created IF NOT EXISTS, so it is kept;
+      only the schema privilege 0001 granted is revoked.
+    """
+    tables, functions = owned_objects(SQL_FILE.read_text(encoding="utf-8"))
+    statements = [
+        # One statement, so foreign keys between these tables need no CASCADE.
+        "DROP TABLE IF EXISTS " + ", ".join(tables) + " RESTRICT;",
+        *(f"DROP FUNCTION IF EXISTS {signature} RESTRICT;" for signature in functions),
+        "DO $$ BEGIN"
+        " IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'forma_app') THEN"
+        " REVOKE USAGE ON SCHEMA public FROM forma_app;"
+        " END IF; END $$;",
+    ]
+    _execute_script("\n".join(statements))

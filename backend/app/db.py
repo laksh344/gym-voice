@@ -20,7 +20,7 @@ APP_ROLE = "forma_app"
 
 def create_engine(settings: Settings) -> AsyncEngine:
     return create_async_engine(
-        settings.database_url.get_secret_value(),
+        settings.resolved_database_url(),
         pool_pre_ping=True,
         connect_args={"timeout": settings.db_connect_timeout_s},
     )

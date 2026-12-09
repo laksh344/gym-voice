@@ -1,13 +1,13 @@
 """Disposable-database fixtures for migration, constraint and RLS tests.
 
-Each test session creates a fresh database on the server named by
-FORMA_TEST_ADMIN_URL, runs Alembic to head, and drops it afterwards. Every test runs
-inside a transaction that is rolled back. Tests fail (they do not skip) when the
-server is not configured, so a missing database can never look like a pass.
+Each test session creates fresh databases on the server from
+``Settings.resolved_test_admin_url()`` (FORMA_TEST_ADMIN_URL, else the FORMA_DB_*
+values shared with docker-compose), runs Alembic to head, and drops them afterwards.
+Every test runs inside a transaction that is rolled back. Tests fail (they do not
+skip) when the server is unreachable, so a missing database can never look like a pass.
 """
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
@@ -18,8 +18,9 @@ import pytest
 from alembic import command
 from alembic.config import Config
 
+from app.settings import Settings
+
 BACKEND = Path(__file__).resolve().parents[2]
-ADMIN_URL_ENV = "FORMA_TEST_ADMIN_URL"
 
 
 @pytest.fixture(scope="session")
@@ -28,13 +29,17 @@ def anyio_backend() -> str:
 
 
 def _admin_dsn() -> str:
-    url = os.environ.get(ADMIN_URL_ENV)
-    if not url:
+    url = Settings().resolved_test_admin_url()
+    dsn = url.replace("postgresql+asyncpg://", "postgresql://", 1)
+    try:
+        asyncio.run(_admin_execute(dsn, "SELECT 1"))
+    except (OSError, asyncpg.PostgresError) as exc:
         pytest.fail(
-            f"{ADMIN_URL_ENV} is not set. Start Postgres with `make db-up` and run "
-            "`make db-test-migrations` (see docs/DEVELOPMENT.md)."
+            f"Test database server unreachable ({type(exc).__name__}). Start it with "
+            "`make db-up`, check FORMA_DB_* in .env, then run `make db-test-migrations` "
+            "(see docs/DEVELOPMENT.md)."
         )
-    return url.replace("postgresql+asyncpg://", "postgresql://", 1)
+    return dsn
 
 
 def _with_database(dsn: str, database: str) -> str:
