@@ -1,7 +1,7 @@
 {
   "notes": {
     "MPL-2.0": "Approved 2026-12-09 for unmodified third-party packages (e.g. certifi via httpx). MPL is file-level copyleft: if we ever modify an MPL-licensed file, that file's source must be published under MPL-2.0. Never vendor or patch MPL files into proprietary paths.",
-    "MIT-0": "PENDING founder confirmation (PR #5). Needed by cffi, via cryptography. MIT No Attribution (SPDX MIT-0): MIT without the notice requirement; review of PR #5 recommends accepting it. Remove this entry if not confirmed.",
+    "MIT-0": "Approved 2026-12-10 (licensing review of PR #5, founder-confirmed). Needed by cffi, via cryptography. MIT No Attribution (SPDX MIT-0): permits proprietary use, with no attribution requirement.",
     "Apache-2.0 OR BSD-3-Clause": "Approved 2026-12-09 with the auth plan (cryptography). Dual licence; both options are already allowed."
   },
   "allowed_python_licences": [

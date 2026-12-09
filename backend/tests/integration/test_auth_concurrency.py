@@ -274,7 +274,7 @@ async def test_revoke_all_rechecks_the_caller_under_its_locks(
         lambda: service.logout(one, caller.user_id, caller.family_id, now()),
         lambda: service.revoke_all(two, caller.user_id, caller.family_id, now()),
     )
-    assert results[0] is True
+    assert results[0] == service.Revoked(sessions=1)
     assert isinstance(results[1], service.SessionInactive)
     assert (await _family(migrated_dsn, other.family_id))["status"] == "active"
 
@@ -291,3 +291,25 @@ async def test_revoke_all_retry_is_a_no_op(
     retry = await service.revoke_all(one, caller.user_id, caller.family_id, now())
     assert isinstance(retry, service.AlreadyRevoked)
     assert (await _family(migrated_dsn, newer.family_id))["status"] == "active"
+
+
+async def test_logout_and_revoke_all_recheck_the_account_in_their_transaction(
+    engines: tuple[AsyncEngine, AsyncEngine], migrated_dsn: str
+) -> None:
+    """The request's session check passed, then the account was suspended."""
+    one, _ = engines
+    session = await _sign_in(one, f"synthetic.{uuid.uuid4().hex}")
+    owner = await asyncpg.connect(migrated_dsn)
+    try:
+        await owner.execute("UPDATE users SET status = 'suspended' WHERE id = $1", session.user_id)
+    finally:
+        await owner.close()
+    assert isinstance(
+        await service.logout(one, session.user_id, session.family_id, now()),
+        service.SessionInactive,
+    )
+    assert isinstance(
+        await service.revoke_all(one, session.user_id, session.family_id, now()),
+        service.SessionInactive,
+    )
+    assert (await _family(migrated_dsn, session.family_id))["status"] == "active"

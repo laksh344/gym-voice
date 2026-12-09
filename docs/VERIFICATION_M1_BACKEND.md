@@ -174,7 +174,7 @@ New dependencies, all on licences already allowed or approved (see `security/lic
 - PyJWT[crypto] (MIT).
 - cryptography (`Apache-2.0 OR BSD-3-Clause`).
 - httpx (BSD-3-Clause), now a runtime dependency.
-- cffi (`MIT-0`), pulled in by cryptography. **Pending founder confirmation**; the review recommends accepting it.
+- cffi (`MIT-0`), pulled in by cryptography. Approved 2026-12-10 after the PR #5 licensing review.
 
 Local run on WSL2 Ubuntu, PostgreSQL 17.12 + pgvector in Docker:
 
@@ -249,6 +249,29 @@ Added mutation checks:
 | 11 | Response reports the configured lifetime instead of the stored one | `test_replayed_tokens_report_their_remaining_lifetime` |
 
 Mutations 1–6 still fail their tests after the fixes. Mutation 7 still survives, for the reason given above.
+
+### Second review fixes for PR B (after `d5f021e`)
+
+Each new test was run against `d5f021e`'s service and endpoint code: all 5 fail there.
+
+| # | Finding | Fix | Regression tests (fail on `d5f021e`) |
+|---|---|---|---|
+| P2 | An instance whose clock was behind the issuer's hit the `rotated_at >= issued_at` CHECK and returned 500 | Rotation stamps `rotated_at = GREATEST(:now, issued_at)`. Expiry and the retry window still use the instance's own clock | `test_refresh_on_an_instance_with_a_slower_clock` (two app instances, one 5 s behind; failed with `CheckViolationError`) |
+| P2 | Suspended, deleting and deleted accounts passed the logout/revoke-all session check through the retry exceptions | `session_is_valid` checks the account before any retry exception. Logout and revoke-all re-read the account (`FOR SHARE`) inside their transaction and return 401 if it is no longer active | `test_inactive_accounts_cannot_logout_or_revoke_all[suspended,deleting,deleted]`, `test_logout_and_revoke_all_recheck_the_account_in_their_transaction` |
+
+Added mutation checks:
+
+| # | Mutation | Failing tests |
+|---|---|---|
+| 12 | Rotation stamped with the refreshing instance's clock only | `test_refresh_on_an_instance_with_a_slower_clock` |
+| 13 | Logout/revoke-all skip the account check (per request and in the transaction) | 7: both inactive-account tests (all statuses) and the in-transaction recheck |
+
+Mutations 1–11 still give the same results after these fixes.
+
+| Check | Result |
+|---|---|
+| `make backend-test` | 106 passed |
+| `make db-test-migrations` | 83 passed |
 
 ## Remaining scope
 

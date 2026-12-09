@@ -388,6 +388,53 @@ def test_access_token_for_another_users_session_is_rejected(
 # --- review fixes (after 68bf994) ---
 
 
+@pytest.mark.parametrize("status", ["suspended", "deleting", "deleted"])
+def test_inactive_accounts_cannot_logout_or_revoke_all(
+    api: Api, migrated_dsn: str, sub_factory: Callable[[], str], status: str
+) -> None:
+    """Second review: the account check applies before the retry exceptions."""
+    sub = sub_factory()
+    first = api.sign_in(sub, uuid.uuid4()).json()
+    second = api.sign_in(sub, uuid.uuid4()).json()
+    query(migrated_dsn, "UPDATE users SET status = $1 WHERE apple_sub = $2", status, sub)
+    for path in ("/v1/auth/revoke-all", "/v1/auth/logout"):
+        response = api.call("POST", path, first["access_token"])
+        assert response.status_code == 401, path
+        assert response.json()["type"] == "urn:forma:problem:invalid-token"
+    for tokens in (first, second):
+        assert _family_of(migrated_dsn, tokens["refresh_token"])["status"] == "active"
+
+
+def test_refresh_on_an_instance_with_a_slower_clock(
+    api_settings: Callable[..., Settings],
+    apple: Any,
+    migrated_dsn: str,
+    sub_factory: Callable[[], str],
+) -> None:
+    """Second review: the refreshing instance runs 5 s behind the issuing one."""
+    settings = api_settings()
+    ahead, behind = Clock(), Clock()
+    behind.offset = timedelta(seconds=-5)
+    with (
+        TestClient(create_app(settings, apple_keys=apple.keys, clock=ahead)) as one,
+        TestClient(create_app(settings, apple_keys=apple.keys, clock=behind)) as two,
+    ):
+        issuing, refreshing = Api(one, apple, ahead), Api(two, apple, behind)
+        install = uuid.uuid4()
+        first = issuing.sign_in(sub_factory(), install).json()["refresh_token"]
+        rotated = refreshing.refresh(first, install)
+        assert rotated.status_code == 200
+        second = rotated.json()["refresh_token"]
+        rows = query(
+            migrated_dsn,
+            "SELECT issued_at, rotated_at FROM auth_refresh_tokens WHERE token_hash = $1",
+            hashlib.sha256(first.encode()).digest(),
+        )
+        assert rows[0]["rotated_at"] >= rows[0]["issued_at"]
+        # And back again on the faster instance.
+        assert issuing.refresh(second, install).status_code == 200
+
+
 def test_revoke_all_retry_does_not_revoke_sessions_created_since(
     api: Api, migrated_dsn: str, sub_factory: Callable[[], str]
 ) -> None:

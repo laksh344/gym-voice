@@ -242,8 +242,15 @@ async def logout(
     request: Request, session: Annotated[AuthenticatedSession, Depends(_logout_session)]
 ) -> Response:
     rt = auth_runtime(request)
-    await service.logout(_engine(request), session.user_id, session.session_id, rt.clock())
-    return Response(status_code=204)
+    outcome = await service.logout(
+        _engine(request), session.user_id, session.session_id, rt.clock()
+    )
+    match outcome:
+        case service.Revoked() | service.AlreadyRevoked():
+            return Response(status_code=204)
+        case service.SessionInactive():
+            # The account stopped being active after the request's session check.
+            raise ProblemError(401, "invalid-token", "Sign in again.", _BEARER_CHALLENGE)
 
 
 @router.post("/revoke-all", status_code=204)

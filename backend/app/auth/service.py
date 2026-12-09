@@ -76,7 +76,8 @@ class Revoked:
 
 @dataclass(frozen=True)
 class AlreadyRevoked:
-    """A revoke-all retry: the caller's session was revoked by revoke-all. No-op."""
+    """A retry: logout's session was already revoked, or revoke-all's caller was revoked
+    by revoke-all. No-op."""
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,7 @@ class SessionInactive:
 SignInOutcome = Issued | Replayed | Reused | AccountInactive | AdultDeclarationRequired
 RefreshOutcome = Issued | Replayed | Reused | Invalid | AccountInactive
 RevokeAllOutcome = Revoked | AlreadyRevoked | SessionInactive
+LogoutOutcome = Revoked | AlreadyRevoked | SessionInactive
 
 
 @dataclass(frozen=True)
@@ -395,7 +397,9 @@ async def refresh(
             )
             await conn.execute(
                 text(
-                    "UPDATE auth_refresh_tokens SET rotated_at = :now"
+                    # Instances' clocks differ slightly: never record a rotation before
+                    # the issue time another instance stored (CHECK rotated_at >= issued_at).
+                    "UPDATE auth_refresh_tokens SET rotated_at = GREATEST(:now, issued_at)"
                     " WHERE family_id = :fid AND generation = :gen"
                 ),
                 {"now": now, "fid": family_id, "gen": current},
@@ -470,25 +474,37 @@ async def session_is_valid(
             sid=session_id,
             uid=user_id,
         )
-    if row is None:
+    # The account must be active for every authenticated request, including logout and
+    # revoke-all: this is checked before the retry exceptions below.
+    if row is None or row["account_status"] != "active":
         return False
     if check == "logout":
         return True
     if check == "revoke_all":
         return row["status"] == "active" or row["revoked_reason"] == "revoke_all"
-    return row["status"] == "active" and row["account_status"] == "active"
+    return row["status"] == "active"
 
 
-async def logout(engine: AsyncEngine, user_id: UUID, session_id: UUID, now: datetime) -> bool:
-    """Revoke one session as forma_app. Returns False if it was already revoked."""
+async def _account_is_active(conn: AsyncConnection, user_id: UUID) -> bool:
+    """As forma_app (own row only). FOR SHARE holds off a concurrent status change."""
+    account = await _first(conn, "SELECT status FROM users WHERE id = :uid FOR SHARE", uid=user_id)
+    return account is not None and account["status"] == "active"
+
+
+async def logout(
+    engine: AsyncEngine, user_id: UUID, session_id: UUID, now: datetime
+) -> LogoutOutcome:
+    """Revoke one session as forma_app. Already revoked: a no-op retry."""
     async with user_transaction(engine, user_id) as conn:
+        if not await _account_is_active(conn, user_id):
+            return SessionInactive()
         locked = await _first(
             conn,
             "SELECT id FROM auth_session_families WHERE id = :sid AND status = 'active' FOR UPDATE",
             sid=session_id,
         )
         if locked is None:
-            return False
+            return AlreadyRevoked()
         await conn.execute(
             text(
                 "UPDATE auth_session_families SET status = 'revoked', revoked_at = :now,"
@@ -505,7 +521,7 @@ async def logout(engine: AsyncEngine, user_id: UUID, session_id: UUID, now: date
             entity_type=FAMILY_ENTITY,
             entity_id=str(session_id),
         )
-        return True
+        return Revoked(sessions=1)
 
 
 async def revoke_all(
@@ -516,8 +532,11 @@ async def revoke_all(
     Authorization is decided here, under the locks, not only by the request's earlier
     session check: the calling session must still be active. If revoke-all already
     revoked it, this is a retry and does nothing, so sessions created since survive.
+    The account itself must be active, as for every authenticated request.
     """
     async with user_transaction(engine, user_id) as conn:
+        if not await _account_is_active(conn, user_id):
+            return SessionInactive()
         rows = (
             await conn.execute(
                 text(
