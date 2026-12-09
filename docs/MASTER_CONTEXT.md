@@ -89,8 +89,8 @@ Forma is an **agent-native personal fitness intelligence app** for iPhone. Every
 | ID | Change | Status | Why |
 |---|---|---|---|
 | CH-01 | 3D exercise animation removed from plan; GymMane-derived 2D art only | [DEFERRED] by founder | Founder decision 2026-12-08. |
-| CH-02 | Minimum iOS raised from 18 to **26.0** | [PROPOSED — needs founder sign-off] | AlarmKit and SpeechAnalyzer are iOS 26+; iOS 26 reached ~79% of all active iPhones by June 2026 and iOS 27 shipped in Sept 2026. Launch is 2027. Supporting iOS 18 doubles alarm/speech code paths for a shrinking base. Fallback if rejected: iOS 18 target with `if #available(iOS 26, *)` gates (TRD §3.2). |
-| CH-03 | Two voice modes: **Coach Call** (full-duplex speech-to-speech) and **Gym Mode** (hands-free, on-device VAD-gated, cascaded STT→LLM→TTS) | [PROPOSED] | A 60-minute open-mic realtime session costs far more than a subscription can carry; per-minute realtime products bill silence too. Gym Mode keeps hands-free in-ear coaching while paying only for speech. |
+| CH-02 | Minimum iOS raised from 18 to **26.0** | [APPROVED — D-008] | AlarmKit and SpeechAnalyzer are iOS 26+; iOS 26 reached ~79% of all active iPhones by June 2026 and iOS 27 shipped in Sept 2026. Launch is 2027. Supporting iOS 18 doubles alarm/speech code paths for a shrinking base. Fallback if rejected: iOS 18 target with `if #available(iOS 26, *)` gates (TRD §3.2). |
+| CH-03 | Two voice modes: **Coach Call** (full-duplex speech-to-speech) and **Gym Mode** (hands-free, on-device VAD-gated, cascaded STT→LLM→TTS) | [APPROVED — D-009] | A 60-minute open-mic realtime session costs far more than a subscription can carry; per-minute realtime products bill silence too. Gym Mode keeps hands-free in-ear coaching while paying only for speech. |
 | CH-04 | PSTN (real phone-number) calls moved to [DEFERRED]; VoIP calls via CallKit/PushKit in R2 | [PROPOSED] | TRAI's Sept 2026 amendment brings synthetic-voice/robocalls into the commercial-communication framework; VoIP is cheaper and better quality. |
 | CH-05 | Food data licensing gate: IFCT 2017 needs NIN's prior written permission for use in an electronic product; Open Food Facts is ODbL share-alike | [APPROVED requirement, PROPOSED actions] | Verified licence terms (§10). R0 must request NIN permission and get counsel on ODbL boundaries. |
 | CH-06 | Protein guidance reconciles sports-science evidence (~1.6 g/kg plateau) with ICMR-NIN 2024 caution on supplements | [PROPOSED] | Whole-food-first; never push supplements; target range bounded (TRAINER/FOOD docs). |
@@ -151,6 +151,8 @@ Forma is an **agent-native personal fitness intelligence app** for iPhone. Every
 | D-005 | 2026-12-08 | Coach Call vs Gym Mode split (CH-03) | Proposed | Founder to decide |
 | D-006 | 2026-12-08 | PSTN calls deferred (CH-04) | Proposed | Founder to decide |
 | D-007 | 2026-12-08 | Monthly live-voice caps per plan (CH-09) | Proposed | Founder to decide |
+| D-008 | 2026-12-09 | Approve D-004: minimum iOS 26.0 (CH-02, ADR-001); no iOS 18 fallback paths | Approved | Founder |
+| D-009 | 2026-12-09 | Approve D-005: separate Coach Call and Gym Mode voice modes (CH-03); R0 voice benchmark tests stacks per mode. Voice caps stay open under D-007 | Approved | Founder |
 
 Add new rows; never edit history. A reversed decision gets a new row.
 
