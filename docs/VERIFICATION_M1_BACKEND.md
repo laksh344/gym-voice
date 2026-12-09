@@ -109,7 +109,7 @@ Local run on WSL2 Ubuntu (Linux-filesystem clone), PostgreSQL 17.12 + pgvector i
 `make lint` clean, `make backend-typecheck` 0 errors, `make backend-test` 41 passed (one new test for the
 runtime/migration URL split),
 `make db-migrate` applied `0001_initial -> 0002_auth`, `make db-roles` provisioned
-`forma_api`, `make db-test-migrations` 38 passed, `make licence-check` and
+`forma_api`, `make db-test-migrations` 38 passed (39 after the review fixes), `make licence-check` and
 `make hooks-check` passed. The one pytest warning is Starlette's deprecation of
 `httpx` in `TestClient`, which predates this work.
 
@@ -119,7 +119,8 @@ What the new database tests prove, each against the real roles:
 |---|---|
 | `forma_api` can do nothing without `SET ROLE`; role and memberships are NOINHERIT, no role has BYPASSRLS | `test_api_login_role_has_no_privileges_without_set_role`, `test_roles_cannot_bypass_rls[*]`, `test_api_role_memberships_do_not_inherit` |
 | `forma_auth` reads only `users (id, apple_sub, status)` and cannot reach 8 health/consent tables | `test_forma_auth_reads_only_identity_columns`, `test_forma_auth_cannot_reach_health_data[*]` |
-| `forma_auth` writes only what auth needs (no DELETE, no reactivation of revoked rows, inserts only active/unrotated rows) | `test_forma_auth_writes_only_what_auth_needs` |
+| `forma_auth` writes only what auth needs (no DELETE, inserts only active/unrotated rows) | `test_forma_auth_writes_only_what_auth_needs` |
+| `forma_auth` cannot reactivate a family, revoke for any reason but reuse, or un-rotate a token (review fix) | `test_forma_auth_cannot_reactivate_or_unrotate` |
 | `forma_app` lists only its own sessions, sees no token data, and can only move its own active sessions to `revoked` for `logout`/`revoke_all` | `test_forma_app_lists_only_its_own_sessions_without_token_data`, `test_forma_app_can_only_revoke_its_own_active_sessions` |
 | Session state CHECKs and the composite family/user FK | `test_session_state_constraints` |
 | Downgrade to 0001 restores the 0001 catalog exactly (tables, policies, table/column grants, schema ACL, functions) | `test_0002_downgrade_restores_0001_catalog_exactly` |
@@ -137,9 +138,17 @@ reverted):
 |---|---|---|
 | 1 | Widen `forma_app`'s revoke policy to any status/reason | `test_forma_app_can_only_revoke_its_own_active_sessions` |
 | 2 | `GRANT SELECT ON memory_facts TO forma_auth` | `test_forma_auth_cannot_reach_health_data[memory_facts]`, `test_0002_downgrade_restores_0001_catalog_exactly` |
-| 3 | Provision `forma_api` as INHERIT (role and memberships) | `test_api_login_role_has_no_privileges_without_set_role`, `test_roles_cannot_bypass_rls[forma_api-True-False]`, `test_api_role_memberships_do_not_inherit` |
+| 3 | Provision the API login as INHERIT (role and memberships) | `test_api_login_role_has_no_privileges_without_set_role`, `test_roles_cannot_bypass_rls[<api login>-True-False]`, `test_api_role_memberships_do_not_inherit` |
 | 4 | Downgrade forgets to revoke a `forma_auth` grant | `test_0002_downgrade_restores_0001_catalog_exactly` |
-| 5 | Downgrade revokes `forma_auth` from `forma_api` | `test_downgrade_keeps_cluster_roles_and_other_databases_working`, `test_api_role_memberships_do_not_inherit` |
+| 5 | Downgrade revokes every `forma_auth` membership | `test_downgrade_keeps_cluster_roles_and_other_databases_working`, `test_api_role_memberships_do_not_inherit` |
+| 6 | `forma_auth` UPDATE policies back to `USING (true) WITH CHECK (true)` (review fix) | `test_forma_auth_cannot_reactivate_or_unrotate` |
+
+### Review fixes for PR A (after `fae19cf`)
+
+| # | Finding | Fix | Regression evidence |
+|---|---|---|---|
+| P1 | The test fixture re-provisioned the server-wide `forma_api` with the checkout's password, and a test hard-coded the owner `forma` | Tests provision a disposable `forma_api_test_<random>` login with a random password through the same script, then drop it. The owner name is read from the server. `provision_roles.sql` refuses the current user and privileged roles | Suite run with `FORMA_DB_APP_PASSWORD` set to a different value, then checked that the real `forma_api` password and memberships were unchanged; no test role was left behind |
+| P2 | `forma_auth`'s UPDATE policies allowed every row and resulting state, so a revoked family could be reactivated | Families: `USING (status = 'active')`, `WITH CHECK (status = 'active' OR revoked_reason = 'reuse_detected')`. Tokens: `USING (rotated_at IS NULL)`, `WITH CHECK (rotated_at IS NOT NULL)` | `test_forma_auth_cannot_reactivate_or_unrotate` fails on `fae19cf`'s policies and passes now |
 
 ## Auth API (PR B, `feat/m1-auth-api`)
 

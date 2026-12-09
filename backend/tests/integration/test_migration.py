@@ -20,10 +20,10 @@ EXPECTED_POLICIES = POLICIES_0001 + POLICIES_0002
 CUSTOM_RLS_TABLES = {"audit_events", "deletion_requests"}
 
 
-async def _fetch(dsn: str, sql: str) -> list[asyncpg.Record]:
+async def _fetch(dsn: str, sql: str, *args: Any) -> list[asyncpg.Record]:
     conn = await asyncpg.connect(dsn)
     try:
-        return await conn.fetch(sql)
+        return await conn.fetch(sql, *args)
     finally:
         await conn.close()
 
@@ -150,16 +150,18 @@ def test_every_user_owned_table_has_rls(migrated_dsn: str) -> None:
 
 @pytest.mark.parametrize(
     ("role", "can_login", "inherits"),
-    [("forma_app", False, True), ("forma_auth", False, True), ("forma_api", True, False)],
+    [("forma_app", False, True), ("forma_auth", False, True), ("<api login>", True, False)],
 )
 def test_roles_cannot_bypass_rls(
-    migrated_dsn: str, role: str, can_login: bool, inherits: bool
+    migrated_dsn: str, api_login: Any, role: str, can_login: bool, inherits: bool
 ) -> None:
+    role = api_login.role if role == "<api login>" else role
     rows = asyncio.run(
         _fetch(
             migrated_dsn,
             "SELECT rolbypassrls, rolsuper, rolcanlogin, rolinherit, rolcreaterole, rolcreatedb"
-            f" FROM pg_roles WHERE rolname = '{role}'",
+            " FROM pg_roles WHERE rolname = $1",
+            role,
         )
     )
     assert len(rows) == 1
@@ -172,14 +174,15 @@ def test_roles_cannot_bypass_rls(
     assert row["rolinherit"] is inherits
 
 
-def test_api_role_memberships_do_not_inherit(migrated_dsn: str) -> None:
+def test_api_role_memberships_do_not_inherit(migrated_dsn: str, api_login: Any) -> None:
     """PostgreSQL 16+: inheritance is per membership grant; NOINHERIT on the role is not enough."""
     rows = asyncio.run(
         _fetch(
             migrated_dsn,
             "SELECT r.rolname AS role, am.inherit_option, am.set_option, am.admin_option"
             " FROM pg_auth_members am JOIN pg_roles r ON r.oid = am.roleid"
-            " JOIN pg_roles m ON m.oid = am.member WHERE m.rolname = 'forma_api' ORDER BY 1",
+            " JOIN pg_roles m ON m.oid = am.member WHERE m.rolname = $1 ORDER BY 1",
+            api_login.role,
         )
     )
     assert [tuple(r) for r in rows] == [
@@ -254,14 +257,15 @@ def test_downgrade_keeps_cluster_roles_and_other_databases_working(
     alembic_config_for: Callable[[str], Config],
     migrated_dsn: str,
     as_api_login: Callable[[str], str],
+    api_login: Any,
     admin_dsn: str,
 ) -> None:
     membership_sql = (
         "SELECT r.rolname AS role, m.rolname AS member FROM pg_auth_members am"
         " JOIN pg_roles r ON r.oid = am.roleid JOIN pg_roles m ON m.oid = am.member"
-        " WHERE m.rolname = 'forma_api' ORDER BY 1"
+        " WHERE m.rolname = $1 ORDER BY 1"
     )
-    memberships_before = asyncio.run(_fetch(admin_dsn, membership_sql))
+    memberships_before = asyncio.run(_fetch(admin_dsn, membership_sql, api_login.role))
     assert {r["role"] for r in memberships_before} == {"forma_app", "forma_auth"}
 
     # A second database on the same server is migrated, then fully downgraded.
@@ -271,11 +275,11 @@ def test_downgrade_keeps_cluster_roles_and_other_databases_working(
     command.downgrade(cfg, "base")
 
     # Roles and memberships are untouched ...
-    assert asyncio.run(_fetch(admin_dsn, membership_sql)) == memberships_before
+    assert asyncio.run(_fetch(admin_dsn, membership_sql, api_login.role)) == memberships_before
     roles = asyncio.run(
         _fetch(admin_dsn, "SELECT rolname FROM pg_roles WHERE rolname LIKE 'forma\\_%'")
     )
-    assert {r["rolname"] for r in roles} >= {"forma_app", "forma_auth", "forma_api"}
+    assert {r["rolname"] for r in roles} >= {"forma_app", "forma_auth", api_login.role}
 
     # ... and the first database still works for the API login role.
     async def use_first_database() -> int:

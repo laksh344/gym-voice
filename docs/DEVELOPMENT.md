@@ -133,8 +133,14 @@ logs in as `forma_api`, which is `NOINHERIT` with non-inheriting memberships in 
 it can do nothing until a transaction runs `SET LOCAL ROLE`. Migrations never create
 login roles or grant memberships: `make db-roles` runs `scripts/sql/provision_roles.sql`
 as the owner, and deployed environments run the same script from infrastructure with
-the password from the secrets manager. Integration tests provision through the same
-script, then connect as the owner (or as `forma_api`) and switch roles.
+the password from the secrets manager. The script refuses to repurpose the account running
+it or any privileged role.
+
+Integration tests never touch the real `forma_api`. Roles are server-wide, so resetting its
+password would break other databases on the same server. Instead, each test session
+provisions a disposable login, `forma_api_test_<random>` with a random password. It goes
+through the same script and is dropped at the end. The owner's name is read from the server
+(`SELECT current_user`), not assumed.
 
 ## Auth locally
 

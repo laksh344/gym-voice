@@ -94,11 +94,11 @@ async def new_family(conn: asyncpg.Connection, user_id: uuid.UUID) -> uuid.UUID:
 
 
 async def test_api_login_role_has_no_privileges_without_set_role(
-    migrated_dsn: str, as_api_login: Callable[[str], str]
+    migrated_dsn: str, as_api_login: Callable[[str], str], api_login: Any, owner_role: str
 ) -> None:
     conn = await asyncpg.connect(as_api_login(migrated_dsn))
     try:
-        assert await conn.fetchval("SELECT current_user") == "forma_api"
+        assert await conn.fetchval("SELECT current_user") == api_login.role
         for sql in (
             "SELECT 1 FROM users LIMIT 1",
             "SELECT 1 FROM memory_facts LIMIT 1",
@@ -110,7 +110,7 @@ async def test_api_login_role_has_no_privileges_without_set_role(
         async with conn.transaction():
             await conn.execute("SET LOCAL ROLE forma_app")
             await conn.execute("SET LOCAL ROLE forma_auth")
-        await expect_error(conn, INSUFFICIENT_PRIVILEGE, "SET ROLE forma")
+        await expect_error(conn, INSUFFICIENT_PRIVILEGE, f'SET ROLE "{owner_role}"')
     finally:
         await conn.close()
 
@@ -172,6 +172,49 @@ async def test_forma_auth_writes_only_what_auth_needs(conn: asyncpg.Connection) 
         INSTALL,
     )
     assert "row-level security policy" in message
+
+
+async def test_forma_auth_cannot_reactivate_or_unrotate(conn: asyncpg.Connection) -> None:
+    """Revocation and rotation are one-way, even for the pre-auth role."""
+    await sign_up(conn, USER_A)
+    family = await new_family(conn, USER_A)
+    await as_role(conn, "forma_auth")
+    # Only reuse detection may revoke as forma_auth.
+    message = await expect_error(
+        conn,
+        INSUFFICIENT_PRIVILEGE,
+        "UPDATE auth_session_families SET status = 'revoked', revoked_at = now(),"
+        " revoked_reason = 'logout' WHERE id = $1",
+        family,
+    )
+    assert "row-level security policy" in message
+    assert (
+        await conn.execute(
+            "UPDATE auth_session_families SET status = 'revoked', revoked_at = now(),"
+            " revoked_reason = 'reuse_detected' WHERE id = $1",
+            family,
+        )
+        == "UPDATE 1"
+    )
+    # A revoked family is invisible to UPDATE: it cannot be brought back or changed.
+    for sql in (
+        "UPDATE auth_session_families SET status = 'active', revoked_at = NULL,"
+        " revoked_reason = NULL WHERE id = $1",
+        "UPDATE auth_session_families SET current_generation = 5 WHERE id = $1",
+    ):
+        assert await conn.execute(sql, family) == "UPDATE 0"
+    assert (
+        await conn.fetchval("SELECT status FROM auth_session_families WHERE id = $1", family)
+        == "revoked"
+    )
+
+    # rotated_at is set once and never cleared.
+    rotate = "UPDATE auth_refresh_tokens SET rotated_at = {} WHERE family_id = $1"
+    message = await expect_error(conn, INSUFFICIENT_PRIVILEGE, rotate.format("NULL"), family)
+    assert "row-level security policy" in message
+    assert await conn.execute(rotate.format("now()"), family) == "UPDATE 1"
+    assert await conn.execute(rotate.format("NULL"), family) == "UPDATE 0"
+    assert await conn.execute(rotate.format("now()"), family) == "UPDATE 0"
 
 
 # ------------------------------------------------------------------ forma_app
@@ -249,11 +292,12 @@ async def test_session_state_constraints(conn: asyncpg.Connection) -> None:
     await sign_up(conn, USER_B)
     family = await new_family(conn, USER_A)
     await as_role(conn, "forma_auth")
-    # Revoked requires both a time and a reason.
+    # Revoked requires both a time and a reason (the policy already demands the reason).
     await expect_error(
         conn,
         CHECK_VIOLATION,
-        "UPDATE auth_session_families SET status = 'revoked', revoked_at = now() WHERE id = $1",
+        "UPDATE auth_session_families SET status = 'revoked',"
+        " revoked_reason = 'reuse_detected' WHERE id = $1",
         family,
     )
     # A token must belong to a family of the same user.

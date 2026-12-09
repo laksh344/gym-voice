@@ -9,8 +9,10 @@ skip) when the server is unreachable, so a missing database can never look like 
 
 import asyncio
 import importlib.util
+import secrets
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -100,29 +102,60 @@ def _load_provisioner() -> Any:
 
 
 @pytest.fixture(scope="session")
-def migrated_dsn(make_database: Callable[[], str], admin_dsn: str) -> str:
-    """A database at head, with the API login role provisioned exactly as `make db-roles`."""
+def migrated_dsn(make_database: Callable[[], str]) -> str:
+    """A database at head (migrations create the NOLOGIN roles forma_app/forma_auth)."""
     dsn = make_database()
     command.upgrade(alembic_config(dsn), "head")
-    settings = Settings()
-    asyncio.run(
-        _load_provisioner().provision(
-            admin_dsn, settings.db_app_user, settings.db_app_password.get_secret_value()
-        )
-    )
     return dsn
 
 
 @pytest.fixture(scope="session")
-def as_api_login() -> Callable[[str], str]:
-    """DSN for the same database, logged in as the API role (forma_api)."""
-    settings = Settings()
+def owner_role(admin_dsn: str) -> str:
+    """The account tests administer with, read from the server rather than assumed."""
+
+    async def current_user() -> str:
+        conn = await asyncpg.connect(admin_dsn)
+        try:
+            return str(await conn.fetchval("SELECT current_user"))
+        finally:
+            await conn.close()
+
+    return asyncio.run(current_user())
+
+
+@dataclass(frozen=True)
+class ApiLogin:
+    role: str
+    password: str
+
+
+@pytest.fixture(scope="session")
+def api_login(migrated_dsn: str, admin_dsn: str) -> Iterator[ApiLogin]:
+    """A disposable API login role, provisioned exactly as `make db-roles` provisions
+    forma_api, and dropped afterwards. Roles are server-wide: tests must never reset the
+    real forma_api's password or memberships, which other databases may be using."""
+    login = ApiLogin(
+        role=f"forma_api_test_{uuid.uuid4().hex[:12]}", password=secrets.token_urlsafe(24)
+    )
+    asyncio.run(_load_provisioner().provision(admin_dsn, login.role, login.password))
+    yield login
+    asyncio.run(
+        _admin_execute(
+            admin_dsn,
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+            f" WHERE usename = '{login.role}'; DROP ROLE IF EXISTS \"{login.role}\"",
+        )
+    )
+
+
+@pytest.fixture(scope="session")
+def as_api_login(api_login: ApiLogin) -> Callable[[str], str]:
+    """DSN for the same database, logged in as the disposable API login role."""
 
     def build(dsn: str) -> str:
         parts = urlsplit(dsn)
         netloc = (
-            f"{quote(settings.db_app_user)}:"
-            f"{quote(settings.db_app_password.get_secret_value(), safe='')}"
+            f"{quote(api_login.role)}:{quote(api_login.password, safe='')}"
             f"@{parts.hostname}:{parts.port}"
         )
         return urlunsplit(parts._replace(netloc=netloc))

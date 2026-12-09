@@ -14,6 +14,12 @@ BEGIN
   IF app_role IN ('forma_app', 'forma_auth') OR app_role !~ '^[a-z_][a-z0-9_]{0,62}$' THEN
     RAISE EXCEPTION 'invalid app role name';
   END IF;
+  -- Never repurpose the account running this script or any privileged role.
+  IF app_role = current_user OR EXISTS (
+       SELECT 1 FROM pg_roles WHERE rolname = app_role
+       AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolreplication)) THEN
+    RAISE EXCEPTION 'refusing to provision a privileged role as the app login';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = app_role) THEN
     EXECUTE format('CREATE ROLE %I LOGIN', app_role);
   END IF;
