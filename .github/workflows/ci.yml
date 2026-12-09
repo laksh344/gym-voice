@@ -1,0 +1,55 @@
+name: Scaffold CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, chore/m1-scaffold]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scaffold-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scaffold:
+    name: Linux scaffold checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: '0.11.4'
+          enable-cache: true
+      - name: Set up locked workspace
+        run: make backend-setup
+      - name: Lint
+        run: make lint
+      - name: Strict backend type check
+        run: make backend-typecheck
+      - name: Scaffold tests
+        run: make backend-test
+      - name: Dependency licences and asset import gate
+        run: make licence-check
+      - name: Repository hooks
+        run: make hooks-check
+      - name: Public commands
+        run: make help
+      - name: Ensure checks leave checkout clean
+        run: test -z "$(git status --porcelain)"
+      - name: Report scope
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          ## M1 scaffold checks only
+          This workflow checks repository tooling and the empty Python package.
+          Not implemented: database migrations/constraints/RLS tests, agent
+          evaluations, iOS build/simulator tests, full SAST and dependency auditing.
+          No macOS runner is used. Add one with the first Swift package.
+          A green run does not complete M1 or any product release gate.
+          SUMMARY
