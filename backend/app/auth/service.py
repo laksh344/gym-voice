@@ -34,16 +34,19 @@ class Issued:
     user_id: UUID
     family_id: UUID
     refresh_token: str
+    refresh_expires_at: datetime
     new_user: bool = False
 
 
 @dataclass(frozen=True)
 class Replayed:
-    """A retry of a request whose response was lost: same refresh token, no state change."""
+    """A retry of a request whose response was lost: same refresh token, no state change.
+    ``refresh_expires_at`` is the stored expiry, not a fresh lifetime."""
 
     user_id: UUID
     family_id: UUID
     refresh_token: str
+    refresh_expires_at: datetime
 
 
 @dataclass(frozen=True)
@@ -66,8 +69,24 @@ class AdultDeclarationRequired:
     pass
 
 
+@dataclass(frozen=True)
+class Revoked:
+    sessions: int
+
+
+@dataclass(frozen=True)
+class AlreadyRevoked:
+    """A revoke-all retry: the caller's session was revoked by revoke-all. No-op."""
+
+
+@dataclass(frozen=True)
+class SessionInactive:
+    """The caller's session is no longer active (and not because of revoke-all)."""
+
+
 SignInOutcome = Issued | Replayed | Reused | AccountInactive | AdultDeclarationRequired
 RefreshOutcome = Issued | Replayed | Reused | Invalid | AccountInactive
+RevokeAllOutcome = Revoked | AlreadyRevoked | SessionInactive
 
 
 @dataclass(frozen=True)
@@ -117,6 +136,25 @@ async def _insert_token(
             "exp": now + policy.refresh_ttl,
         },
     )
+    return token
+
+
+def _replayable(
+    policy: SessionPolicy,
+    family_id: UUID,
+    generation: int,
+    idempotency_key: UUID,
+    stored: RowMapping,
+    now: datetime,
+) -> str | None:
+    """The stored token, re-derived, if it can be handed out again: unexpired, and the
+    derivation reproduces the stored hash. A different hash means it was issued under an
+    earlier refresh key; returning the re-derived value would be a 200 with a dead token."""
+    if stored["expires_at"] <= now:
+        return None
+    token = derive_refresh_token(policy.refresh_key, family_id, generation, idempotency_key)
+    if not hmac.compare_digest(token_hash(token), bytes(stored["token_hash"])):
+        return None
     return token
 
 
@@ -207,7 +245,8 @@ async def sign_in(
             "SELECT f.id FROM auth_session_families f"
             " JOIN auth_refresh_tokens t ON t.family_id = f.id AND t.generation = 0"
             " WHERE f.user_id = :uid AND f.install_id = :install"
-            " AND t.idempotency_key_hash = :kh AND t.issued_at > :since",
+            " AND t.idempotency_key_hash = :kh AND t.issued_at > :since"
+            " ORDER BY t.issued_at DESC LIMIT 1",
             uid=user_id,
             install=install_id,
             kh=idempotency_key_hash(idempotency_key),
@@ -215,30 +254,39 @@ async def sign_in(
         )
         if prior is not None:
             family_id = _uuid(prior["id"])
+            # forma_auth can lock only active families; a revoked one comes back as None.
             family = await _first(
                 conn,
-                "SELECT status, current_generation FROM auth_session_families"
-                " WHERE id = :fid FOR UPDATE",
+                "SELECT current_generation FROM auth_session_families WHERE id = :fid FOR UPDATE",
                 fid=family_id,
             )
+            if family is None:
+                return Reused()  # already revoked: nothing left to change or audit
             first = await _first(
                 conn,
-                "SELECT rotated_at FROM auth_refresh_tokens"
+                "SELECT token_hash, expires_at, rotated_at FROM auth_refresh_tokens"
                 " WHERE family_id = :fid AND generation = 0",
                 fid=family_id,
             )
             if (
-                family is not None
-                and first is not None
-                and family["status"] == "active"
-                and family["current_generation"] == 0
-                and first["rotated_at"] is None
+                first is None
+                or family["current_generation"] != 0
+                or first["rotated_at"] is not None
             ):
-                token = derive_refresh_token(policy.refresh_key, family_id, 0, idempotency_key)
-                return Replayed(user_id=user_id, family_id=family_id, refresh_token=token)
-            return await _revoke_for_reuse(
-                conn, family_id=family_id, user_id=user_id, now=now, presented=0
-            )
+                # The session this request created has been used since: not a retry.
+                return await _revoke_for_reuse(
+                    conn, family_id=family_id, user_id=user_id, now=now, presented=0
+                )
+            replay = _replayable(policy, family_id, 0, idempotency_key, first, now)
+            if replay is not None:
+                return Replayed(
+                    user_id=user_id,
+                    family_id=family_id,
+                    refresh_token=replay,
+                    refresh_expires_at=first["expires_at"],
+                )
+            # Unused but not reproducible (expired, or issued under an earlier refresh
+            # key): the Apple token was just verified, so this is a fresh sign-in.
 
         family_id = uuid4()
         await conn.execute(
@@ -267,7 +315,13 @@ async def sign_in(
             entity_id=str(family_id),
             metadata={"new_user": new_user},
         )
-        return Issued(user_id=user_id, family_id=family_id, refresh_token=token, new_user=new_user)
+        return Issued(
+            user_id=user_id,
+            family_id=family_id,
+            refresh_token=token,
+            refresh_expires_at=now + policy.refresh_ttl,
+            new_user=new_user,
+        )
 
 
 async def family_for_token(engine: AsyncEngine, refresh_token: str) -> UUID | None:
@@ -300,6 +354,7 @@ async def refresh(
         if found is None:
             return Invalid()
         family_id = _uuid(found["family_id"])
+        # forma_auth can lock only active families: a revoked one comes back as None.
         family = await _first(
             conn,
             "SELECT user_id, install_id, status, current_generation"
@@ -321,12 +376,14 @@ async def refresh(
         account = await _first(conn, "SELECT status FROM users WHERE id = :uid", uid=user_id)
         if account is None or account["status"] != "active":
             return AccountInactive()
-        if presented["expires_at"] <= now:
-            return Invalid()
 
         generation = int(presented["generation"])
         current = int(family["current_generation"])
-        if generation == current and presented["rotated_at"] is None:
+        if generation == current:
+            # The current token: rotate it, unless it has expired. Expiry applies only
+            # here; a rotated predecessor is judged by the retry contract below.
+            if presented["rotated_at"] is not None or presented["expires_at"] <= now:
+                return Invalid()
             token = await _insert_token(
                 conn,
                 policy,
@@ -347,13 +404,18 @@ async def refresh(
                 text("UPDATE auth_session_families SET current_generation = :gen WHERE id = :fid"),
                 {"gen": current + 1, "fid": family_id},
             )
-            return Issued(user_id=user_id, family_id=family_id, refresh_token=token)
+            return Issued(
+                user_id=user_id,
+                family_id=family_id,
+                refresh_token=token,
+                refresh_expires_at=now + policy.refresh_ttl,
+            )
 
         if generation == current - 1:
             successor = await _first(
                 conn,
-                "SELECT idempotency_key_hash, issued_at, rotated_at FROM auth_refresh_tokens"
-                " WHERE family_id = :fid AND generation = :gen",
+                "SELECT token_hash, idempotency_key_hash, issued_at, expires_at, rotated_at"
+                " FROM auth_refresh_tokens WHERE family_id = :fid AND generation = :gen",
                 fid=family_id,
                 gen=current,
             )
@@ -366,11 +428,22 @@ async def refresh(
                     idempotency_key_hash(idempotency_key),
                 )
             ):
-                token = derive_refresh_token(
-                    policy.refresh_key, family_id, current, idempotency_key
-                )
-                return Replayed(user_id=user_id, family_id=family_id, refresh_token=token)
+                # The original client retrying (it knows the key), whatever the
+                # predecessor's own expiry.
+                replay = _replayable(policy, family_id, current, idempotency_key, successor, now)
+                if replay is not None:
+                    return Replayed(
+                        user_id=user_id,
+                        family_id=family_id,
+                        refresh_token=replay,
+                        refresh_expires_at=successor["expires_at"],
+                    )
+                if successor["expires_at"] > now:
+                    # Issued under an earlier refresh key: cannot be reproduced. Fail
+                    # closed without revoking (this is the legitimate client).
+                    return Invalid()
 
+        # Any other presentation of a rotated token, expired or not, is reuse.
         return await _revoke_for_reuse(
             conn, family_id=family_id, user_id=user_id, now=now, presented=generation
         )
@@ -435,8 +508,15 @@ async def logout(engine: AsyncEngine, user_id: UUID, session_id: UUID, now: date
         return True
 
 
-async def revoke_all(engine: AsyncEngine, user_id: UUID, now: datetime) -> int:
-    """Revoke every active session of the user as forma_app, locking in ``id`` order."""
+async def revoke_all(
+    engine: AsyncEngine, user_id: UUID, session_id: UUID, now: datetime
+) -> RevokeAllOutcome:
+    """Revoke every active session of the user as forma_app, locking in ``id`` order.
+
+    Authorization is decided here, under the locks, not only by the request's earlier
+    session check: the calling session must still be active. If revoke-all already
+    revoked it, this is a retry and does nothing, so sessions created since survive.
+    """
     async with user_transaction(engine, user_id) as conn:
         rows = (
             await conn.execute(
@@ -447,8 +527,15 @@ async def revoke_all(engine: AsyncEngine, user_id: UUID, now: datetime) -> int:
             )
         ).all()
         ids = [_uuid(row[0]) for row in rows]
-        if not ids:  # a retry after a lost response: nothing left to revoke
-            return 0
+        if session_id not in ids:
+            caller = await _first(
+                conn,
+                "SELECT revoked_reason FROM auth_session_families WHERE id = :sid",
+                sid=session_id,
+            )
+            if caller is not None and caller["revoked_reason"] == "revoke_all":
+                return AlreadyRevoked()
+            return SessionInactive()
         await conn.execute(
             text(
                 "UPDATE auth_session_families SET status = 'revoked', revoked_at = :now,"
@@ -464,4 +551,4 @@ async def revoke_all(engine: AsyncEngine, user_id: UUID, now: datetime) -> int:
             user_id=user_id,
             metadata={"sessions_revoked": len(ids)},
         )
-        return len(ids)
+        return Revoked(sessions=len(ids))

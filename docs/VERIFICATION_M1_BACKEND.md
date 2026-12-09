@@ -165,7 +165,7 @@ New dependencies, all on licences already allowed or approved (see `security/lic
 - PyJWT[crypto] (MIT).
 - cryptography (`Apache-2.0 OR BSD-3-Clause`).
 - httpx (BSD-3-Clause), now a runtime dependency.
-- cffi (`MIT-0`), pulled in by cryptography.
+- cffi (`MIT-0`), pulled in by cryptography. **Pending founder confirmation**; the review recommends accepting it.
 
 Local run on WSL2 Ubuntu, PostgreSQL 17.12 + pgvector in Docker:
 
@@ -174,7 +174,7 @@ Local run on WSL2 Ubuntu, PostgreSQL 17.12 + pgvector in Docker:
 | `make lint` | clean |
 | `make backend-typecheck` | 0 errors |
 | `make backend-test` | 101 passed |
-| `make db-test-migrations` | 65 passed |
+| `make db-test-migrations` | 65 passed (74 after the review fixes) |
 | `make licence-check` | passed (50 dependencies) |
 | `make hooks-check` | passed |
 | Race tests repeated 5 times | 7/7 each run |
@@ -196,7 +196,7 @@ Mutation checks. Each edit was applied to a clean tree, the auth tests were run,
 | # | Mutation | Failing tests |
 |---|---|---|
 | 1 | Refresh reads the family without `FOR UPDATE` | both same-token race tests (unique-violation crashes) |
-| 2 | Reuse raises a 401 inside the transaction (rolls back the revocation) | 8, including `…revokes_the_family_before_401` and all reuse/retry tests |
+| 2 | Reuse raises a 401 inside the transaction (rolls back the revocation) | 8 (10 after the review fixes), including `…revokes_the_family_before_401` and all reuse/retry tests |
 | 3 | `current_session` skips the session/account check | 8: the inactive-account, logout, revoke-all, reuse and cross-user tests |
 | 4 | Sign-in without the advisory lock | `test_concurrent_sign_in_retries_create_one_session` |
 | 5 | The explicit under-18 refusal is not checked before the rate limiter | the unit test with an unreachable database, and the counter test |
@@ -217,6 +217,29 @@ Manual run under uvicorn (`local`, synthetic Apple key, ephemeral keys, IP limit
 | 7th refresh in the window | 429 with `Retry-After` |
 
 The log held 21 lines and contained none of the Apple `sub`, install ID, identity token, access token or refresh tokens. The only `127.0.0.1` was uvicorn's own bind-address line.
+
+### Review fixes for PR B (after `68bf994`)
+
+Each new test was run against `68bf994`'s service and endpoint code; the
+expired-current-token test passes on both versions. It guards against over-correcting.
+
+| # | Finding | Fix | Regression tests (fail on `68bf994`) |
+|---|---|---|---|
+| P1 | A revoke-all retry from an already-revoked session revoked sessions created since | Revoke-all decides under its row locks: it runs only if the caller's session is among the locked active families. If revoke-all already revoked it, the request is a no-op (204); otherwise 401 | `test_revoke_all_retry_does_not_revoke_sessions_created_since`, `test_revoke_all_rechecks_the_caller_under_its_locks` (logout races revoke-all), `test_revoke_all_retry_is_a_no_op` |
+| P2 | Predecessor expiry broke retries, and skipped reuse revocation | Expiry is checked only for the current token. A rotated predecessor always goes through the retry contract: replay, or reuse with revocation | `test_refresh_retry_survives_predecessor_expiry`; `test_expired_current_token_is_rejected_without_revoking` |
+| P2 | After a refresh-key change, a replay returned 200 with an unusable token | A replay is served only if re-deriving reproduces the stored hash. Otherwise refresh returns 401 with no revocation, and sign-in becomes a fresh sign-in | `test_replay_after_refresh_key_change_never_returns_a_dead_token` (refresh and sign-in) |
+| P2 | Replays advertised a full 30-day lifetime | `refresh_expires_in` comes from the stored `expires_at`. Expired replay candidates are never replayed | `test_replayed_tokens_report_their_remaining_lifetime`, `test_expired_replay_candidates_are_not_replayed` |
+
+Added mutation checks:
+
+| # | Mutation | Failing tests |
+|---|---|---|
+| 8 | Revoke-all does not re-check the caller under its locks | the three revoke-all tests above |
+| 9 | Replay skips the stored-hash comparison | `test_replay_after_refresh_key_change_never_returns_a_dead_token` |
+| 10 | Expiry checked before the rotated-predecessor path (the old order) | `test_refresh_retry_survives_predecessor_expiry`, `test_expired_replay_candidates_are_not_replayed` |
+| 11 | Response reports the configured lifetime instead of the stored one | `test_replayed_tokens_report_their_remaining_lifetime` |
+
+Mutations 1–6 still fail their tests after the fixes. Mutation 7 still survives, for the reason given above.
 
 ## Remaining scope
 

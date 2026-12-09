@@ -190,7 +190,7 @@ async def test_revoke_all_racing_refresh_leaves_no_usable_token(
     session = await _sign_in(one, f"synthetic.{uuid.uuid4().hex}")
 
     def revoke() -> Awaitable[Any]:
-        return service.revoke_all(two, session.user_id, now())
+        return service.revoke_all(two, session.user_id, session.family_id, now())
 
     def rotate() -> Awaitable[Any]:
         return _refresh(one, session.refresh_token, uuid.uuid4())
@@ -240,3 +240,54 @@ async def test_concurrent_sign_in_retries_create_one_session(
         await holder.close()
     assert [type(r) for r in results] == [Issued, Replayed]
     assert results[0].refresh_token == results[1].refresh_token
+
+
+async def _second_session(engine: AsyncEngine, user_sub: str) -> Issued:
+    outcome = await service.sign_in(
+        engine,
+        POLICY,
+        apple_sub=user_sub,
+        install_id=uuid.uuid4(),
+        idempotency_key=uuid.uuid4(),
+        adult_declared=None,
+        locale=None,
+        timezone=None,
+        now=now(),
+    )
+    assert isinstance(outcome, Issued)
+    return outcome
+
+
+async def test_revoke_all_rechecks_the_caller_under_its_locks(
+    engines: tuple[AsyncEngine, AsyncEngine], migrated_dsn: str
+) -> None:
+    """The caller passed the request's session check, then its session was logged out
+    before revoke-all got the locks: revoke-all must not run on that authority."""
+    one, two = engines
+    sub = f"synthetic.{uuid.uuid4().hex}"
+    caller = await _sign_in(one, sub)
+    other = await _second_session(one, sub)
+
+    results = await race(
+        migrated_dsn,
+        caller.family_id,
+        lambda: service.logout(one, caller.user_id, caller.family_id, now()),
+        lambda: service.revoke_all(two, caller.user_id, caller.family_id, now()),
+    )
+    assert results[0] is True
+    assert isinstance(results[1], service.SessionInactive)
+    assert (await _family(migrated_dsn, other.family_id))["status"] == "active"
+
+
+async def test_revoke_all_retry_is_a_no_op(
+    engines: tuple[AsyncEngine, AsyncEngine], migrated_dsn: str
+) -> None:
+    one, _ = engines
+    sub = f"synthetic.{uuid.uuid4().hex}"
+    caller = await _sign_in(one, sub)
+    first = await service.revoke_all(one, caller.user_id, caller.family_id, now())
+    assert first == service.Revoked(sessions=1)
+    newer = await _second_session(one, sub)
+    retry = await service.revoke_all(one, caller.user_id, caller.family_id, now())
+    assert isinstance(retry, service.AlreadyRevoked)
+    assert (await _family(migrated_dsn, newer.family_id))["status"] == "active"

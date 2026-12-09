@@ -105,11 +105,14 @@ def _issue(
     response: Response, rt: AuthRuntime, outcome: service.Issued | service.Replayed
 ) -> TokenResponse:
     response.headers.update(_NO_STORE)
+    now = rt.clock()
+    # From the stored expiry: a replayed token keeps its original deadline.
+    remaining = int((outcome.refresh_expires_at - now).total_seconds())
     return TokenResponse(
-        access_token=rt.access.issue(outcome.user_id, outcome.family_id, rt.clock()),
+        access_token=rt.access.issue(outcome.user_id, outcome.family_id, now),
         expires_in=rt.settings.access_token_ttl_s,
         refresh_token=outcome.refresh_token,
-        refresh_expires_in=rt.settings.refresh_token_ttl_s,
+        refresh_expires_in=max(remaining, 0),
     )
 
 
@@ -248,5 +251,12 @@ async def revoke_all(
     request: Request, session: Annotated[AuthenticatedSession, Depends(_revoke_all_session)]
 ) -> Response:
     rt = auth_runtime(request)
-    await service.revoke_all(_engine(request), session.user_id, rt.clock())
-    return Response(status_code=204)
+    outcome = await service.revoke_all(
+        _engine(request), session.user_id, session.session_id, rt.clock()
+    )
+    match outcome:
+        case service.Revoked() | service.AlreadyRevoked():
+            return Response(status_code=204)
+        case service.SessionInactive():
+            # Revoked (other than by revoke-all) after the request's session check.
+            raise ProblemError(401, "invalid-token", "Sign in again.", _BEARER_CHALLENGE)
