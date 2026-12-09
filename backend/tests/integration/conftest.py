@@ -8,10 +8,12 @@ skip) when the server is unreachable, so a missing database can never look like 
 """
 
 import asyncio
+import importlib.util
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import asyncpg
 import pytest
@@ -87,11 +89,45 @@ def make_database(admin_dsn: str) -> Iterator[Callable[[], str]]:
         asyncio.run(_admin_execute(admin_dsn, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
 
 
+def _load_provisioner() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "provision_roles", BACKEND.parent / "scripts" / "provision_roles.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture(scope="session")
-def migrated_dsn(make_database: Callable[[], str]) -> str:
+def migrated_dsn(make_database: Callable[[], str], admin_dsn: str) -> str:
+    """A database at head, with the API login role provisioned exactly as `make db-roles`."""
     dsn = make_database()
     command.upgrade(alembic_config(dsn), "head")
+    settings = Settings()
+    asyncio.run(
+        _load_provisioner().provision(
+            admin_dsn, settings.db_app_user, settings.db_app_password.get_secret_value()
+        )
+    )
     return dsn
+
+
+@pytest.fixture(scope="session")
+def as_api_login() -> Callable[[str], str]:
+    """DSN for the same database, logged in as the API role (forma_api)."""
+    settings = Settings()
+
+    def build(dsn: str) -> str:
+        parts = urlsplit(dsn)
+        netloc = (
+            f"{quote(settings.db_app_user)}:"
+            f"{quote(settings.db_app_password.get_secret_value(), safe='')}"
+            f"@{parts.hostname}:{parts.port}"
+        )
+        return urlunsplit(parts._replace(netloc=netloc))
+
+    return build
 
 
 @pytest.fixture

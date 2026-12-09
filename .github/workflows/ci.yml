@@ -35,9 +35,8 @@ jobs:
           --health-timeout 3s
           --health-retries 30
     env:
+      # Defaults in app/settings.py match the service container (FORMA_DB_* = forma/forma).
       FORMA_ENV: ci
-      FORMA_DATABASE_URL: postgresql+asyncpg://forma:forma@127.0.0.1:5432/forma
-      FORMA_TEST_ADMIN_URL: postgresql+asyncpg://forma:forma@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -56,6 +55,8 @@ jobs:
         run: make backend-test
       - name: Apply migrations
         run: make db-migrate
+      - name: Provision API login role
+        run: make db-roles
       - name: Migration, constraint and RLS tests
         run: make db-test-migrations
       - name: Dependency licences and asset import gate

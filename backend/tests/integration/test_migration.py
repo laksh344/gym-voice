@@ -1,7 +1,8 @@
-"""Migration 0001: applies, reverses, re-applies, and matches the reviewed schema shape."""
+"""Migrations apply, reverse and re-apply; shape matches the schema doc; downgrades are exact."""
 
 import asyncio
 from collections.abc import Callable
+from typing import Any
 
 import asyncpg
 import pytest
@@ -10,9 +11,11 @@ from alembic.config import Config
 
 pytestmark = pytest.mark.integration
 
-# Shape recorded in MASTER_CONTEXT §11 when the DDL was reviewed.
-EXPECTED_TABLES = 63
-EXPECTED_POLICIES = 50
+# 0001 shape recorded in MASTER_CONTEXT §11 when the DDL was reviewed; 0002 per §13.
+TABLES_0001, POLICIES_0001 = 63, 50
+TABLES_0002, POLICIES_0002 = 3, 11
+EXPECTED_TABLES = TABLES_0001 + TABLES_0002
+EXPECTED_POLICIES = POLICIES_0001 + POLICIES_0002
 # Tables with user_id that intentionally have custom (not owner-only, not forced) RLS.
 CUSTOM_RLS_TABLES = {"audit_events", "deletion_requests"}
 
@@ -111,8 +114,11 @@ def test_downgrade_refuses_to_cascade_into_unrelated_objects(
     with pytest.raises(asyncpg.DependentObjectsStillExistError):
         command.downgrade(cfg, "base")
 
-    # The failed downgrade rolled back: schema and the dependent view are intact.
-    assert _count_tables(dsn) == EXPECTED_TABLES
+    # Each revision runs in its own transaction: 0002's downgrade committed, then 0001's
+    # was refused and rolled back. 0001's schema and the dependent view are intact.
+    version = asyncio.run(_fetch(dsn, "SELECT version_num FROM alembic_version"))
+    assert [r["version_num"] for r in version] == ["0001_initial"]
+    assert _count_tables(dsn) == TABLES_0001
     assert asyncio.run(_fetch(dsn, "SELECT count(*) AS n FROM unrelated_user_ids"))[0]["n"] == 0
 
 
@@ -142,14 +148,143 @@ def test_every_user_owned_table_has_rls(migrated_dsn: str) -> None:
             assert row["relforcerowsecurity"], f"{row['relname']} does not FORCE RLS"
 
 
-def test_app_role_cannot_bypass_rls(migrated_dsn: str) -> None:
+@pytest.mark.parametrize(
+    ("role", "can_login", "inherits"),
+    [("forma_app", False, True), ("forma_auth", False, True), ("forma_api", True, False)],
+)
+def test_roles_cannot_bypass_rls(
+    migrated_dsn: str, role: str, can_login: bool, inherits: bool
+) -> None:
     rows = asyncio.run(
         _fetch(
             migrated_dsn,
-            "SELECT rolbypassrls, rolsuper, rolcanlogin FROM pg_roles WHERE rolname = 'forma_app'",
+            "SELECT rolbypassrls, rolsuper, rolcanlogin, rolinherit, rolcreaterole, rolcreatedb"
+            f" FROM pg_roles WHERE rolname = '{role}'",
         )
     )
     assert len(rows) == 1
-    assert rows[0]["rolbypassrls"] is False
-    assert rows[0]["rolsuper"] is False
-    assert rows[0]["rolcanlogin"] is False
+    row = rows[0]
+    assert row["rolbypassrls"] is False
+    assert row["rolsuper"] is False
+    assert row["rolcreaterole"] is False
+    assert row["rolcreatedb"] is False
+    assert row["rolcanlogin"] is can_login
+    assert row["rolinherit"] is inherits
+
+
+def test_api_role_memberships_do_not_inherit(migrated_dsn: str) -> None:
+    """PostgreSQL 16+: inheritance is per membership grant; NOINHERIT on the role is not enough."""
+    rows = asyncio.run(
+        _fetch(
+            migrated_dsn,
+            "SELECT r.rolname AS role, am.inherit_option, am.set_option, am.admin_option"
+            " FROM pg_auth_members am JOIN pg_roles r ON r.oid = am.roleid"
+            " JOIN pg_roles m ON m.oid = am.member WHERE m.rolname = 'forma_api' ORDER BY 1",
+        )
+    )
+    assert [tuple(r) for r in rows] == [
+        ("forma_app", False, True, False),
+        ("forma_auth", False, True, False),
+    ]
+
+
+def _catalog_snapshot(dsn: str) -> dict[str, Any]:
+    """Everything a migration can create or grant inside one database."""
+
+    async def run() -> dict[str, Any]:
+        conn = await asyncpg.connect(dsn)
+        try:
+            return {
+                "tables": await conn.fetch(
+                    "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+                    " AND tablename <> 'alembic_version' ORDER BY 1"
+                ),
+                "policies": await conn.fetch(
+                    "SELECT tablename, policyname, roles::text, cmd, qual, with_check"
+                    " FROM pg_policies WHERE schemaname = 'public' ORDER BY 1, 2"
+                ),
+                "table_grants": await conn.fetch(
+                    "SELECT grantee, table_name, privilege_type"
+                    " FROM information_schema.role_table_grants WHERE table_schema = 'public'"
+                    " AND grantee LIKE 'forma\\_%' ORDER BY 1, 2, 3"
+                ),
+                "column_grants": await conn.fetch(
+                    "SELECT grantee, table_name, column_name, privilege_type"
+                    " FROM information_schema.column_privileges WHERE table_schema = 'public'"
+                    " AND grantee LIKE 'forma\\_%' ORDER BY 1, 2, 3, 4"
+                ),
+                "schema_acl": await conn.fetchval(
+                    "SELECT nspacl::text FROM pg_namespace WHERE nspname = 'public'"
+                ),
+                "functions": await conn.fetch(
+                    "SELECT p.oid::regprocedure::text FROM pg_proc p"
+                    " JOIN pg_namespace n ON n.oid = p.pronamespace"
+                    " WHERE n.nspname = 'public' ORDER BY 1"
+                ),
+            }
+        finally:
+            await conn.close()
+
+    return {
+        key: [tuple(r) for r in value] if isinstance(value, list) else value
+        for key, value in asyncio.run(run()).items()
+    }
+
+
+def test_0002_downgrade_restores_0001_catalog_exactly(
+    make_database: Callable[[], str], alembic_config_for: Callable[[str], Config]
+) -> None:
+    dsn = make_database()
+    cfg = alembic_config_for(dsn)
+    command.upgrade(cfg, "0001_initial")
+    before = _catalog_snapshot(dsn)
+    assert len(before["tables"]) == TABLES_0001
+
+    command.upgrade(cfg, "0002_auth")
+    during = _catalog_snapshot(dsn)
+    assert len(during["tables"]) == TABLES_0001 + TABLES_0002
+    assert len(during["policies"]) == POLICIES_0001 + POLICIES_0002
+
+    command.downgrade(cfg, "0001_initial")
+    assert _catalog_snapshot(dsn) == before
+
+
+def test_downgrade_keeps_cluster_roles_and_other_databases_working(
+    make_database: Callable[[], str],
+    alembic_config_for: Callable[[str], Config],
+    migrated_dsn: str,
+    as_api_login: Callable[[str], str],
+    admin_dsn: str,
+) -> None:
+    membership_sql = (
+        "SELECT r.rolname AS role, m.rolname AS member FROM pg_auth_members am"
+        " JOIN pg_roles r ON r.oid = am.roleid JOIN pg_roles m ON m.oid = am.member"
+        " WHERE m.rolname = 'forma_api' ORDER BY 1"
+    )
+    memberships_before = asyncio.run(_fetch(admin_dsn, membership_sql))
+    assert {r["role"] for r in memberships_before} == {"forma_app", "forma_auth"}
+
+    # A second database on the same server is migrated, then fully downgraded.
+    other = make_database()
+    cfg = alembic_config_for(other)
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "base")
+
+    # Roles and memberships are untouched ...
+    assert asyncio.run(_fetch(admin_dsn, membership_sql)) == memberships_before
+    roles = asyncio.run(
+        _fetch(admin_dsn, "SELECT rolname FROM pg_roles WHERE rolname LIKE 'forma\\_%'")
+    )
+    assert {r["rolname"] for r in roles} >= {"forma_app", "forma_auth", "forma_api"}
+
+    # ... and the first database still works for the API login role.
+    async def use_first_database() -> int:
+        conn = await asyncpg.connect(as_api_login(migrated_dsn))
+        try:
+            async with conn.transaction():
+                await conn.execute("SET LOCAL ROLE forma_auth")
+                return int(await conn.fetchval("SELECT count(*) FROM users"))
+        finally:
+            await conn.close()
+
+    assert asyncio.run(use_first_database()) >= 0

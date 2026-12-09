@@ -153,6 +153,9 @@ Forma is an **agent-native personal fitness intelligence app** for iPhone. Every
 | D-007 | 2026-12-08 | Monthly live-voice caps per plan (CH-09) | Proposed | Founder to decide |
 | D-008 | 2026-12-09 | Approve D-004: minimum iOS 26.0 (CH-02, ADR-001); no iOS 18 fallback paths | Approved | Founder |
 | D-009 | 2026-12-09 | Approve D-005: separate Coach Call and Gym Mode voice modes (CH-03); R0 voice benchmark tests stacks per mode. Voice caps stay open under D-007 | Approved | Founder |
+| D-010 | 2026-12-09 | Pre-auth lookups (sign-in, refresh, rate limits) run as the narrow NOLOGIN role `forma_auth`, never BYPASSRLS; the API logs in as `forma_api` (NOINHERIT, member of `forma_app` and `forma_auth`), provisioned outside migrations (DATABASE_SCHEMA §13) | Approved | Founder |
+| D-011 | 2026-12-09 | Auth rate limits use fixed-window counters in the shared Postgres database (HMAC-keyed buckets, no raw IPs or Apple IDs), so limits hold across API instances without Redis | Approved | Founder (auth plan rev. 2) |
+| D-012 | 2026-12-09 | Refresh tokens are HMAC-derived from family, generation and the request's Idempotency-Key, so a lost-response retry gets the same token within 48 h while only hashes are stored; any other reuse revokes the family | Approved | Founder (auth plan rev. 2) |
 
 Add new rows; never edit history. A reversed decision gets a new row.
 

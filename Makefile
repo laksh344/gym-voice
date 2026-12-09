@@ -7,7 +7,7 @@ ALEMBIC = $(RUN) alembic -c backend/alembic.ini
 # Database settings are deliberately not set here. docker compose and the Python
 # processes both read FORMA_DB_* from .env (shell values win), so they always agree.
 
-.PHONY: help backend-setup backend-run backend-test backend-typecheck lint lint-python lint-swift format hooks-install hooks-check licence-check schema-sql db-up db-down db-reset db-migrate db-test-migrations eval-smoke ios-test
+.PHONY: help backend-setup backend-run backend-test backend-typecheck lint lint-python lint-swift format hooks-install hooks-check licence-check schema-sql db-up db-down db-reset db-migrate db-roles db-test-migrations eval-smoke ios-test
 
 help: ## List every public target.
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z][a-z-]*:.*## / { printf "%-22s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -46,7 +46,7 @@ hooks-check: ## Run pre-commit against every tracked file.
 licence-check: ## Check Python dependency licences and block asset imports.
 	$(RUN) python scripts/check_licences.py
 
-schema-sql: ## Regenerate migration 0001 SQL from docs/DATABASE_SCHEMA.md.
+schema-sql: ## Regenerate migration SQL files from docs/DATABASE_SCHEMA.md.
 	$(RUN) python scripts/extract_schema_sql.py
 
 db-up: ## Start local Postgres 17 + pgvector in Docker and wait until healthy.
@@ -59,8 +59,11 @@ db-reset: ## Destroy the local Postgres volume and start fresh.
 	docker compose down -v
 	docker compose up -d --wait
 
-db-migrate: ## Apply Alembic migrations to FORMA_DATABASE_URL.
+db-migrate: ## Apply Alembic migrations as the owner account (FORMA_DB_USER).
 	$(ALEMBIC) upgrade head
+
+db-roles: ## Provision the API login role (forma_api, NOINHERIT); run after db-migrate.
+	$(RUN) python scripts/provision_roles.py
 
 db-test-migrations: ## Schema drift check, then migration/constraint/RLS tests on a throwaway DB.
 	$(RUN) python scripts/extract_schema_sql.py --check

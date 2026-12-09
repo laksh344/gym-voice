@@ -36,7 +36,8 @@ def test_unimplemented_commands_fail_with_actionable_message(target: str) -> Non
 
 
 @pytest.mark.parametrize(
-    "target", ["db-up", "db-down", "db-reset", "db-migrate", "db-test-migrations", "schema-sql"]
+    "target",
+    ["db-up", "db-down", "db-reset", "db-migrate", "db-roles", "db-test-migrations", "schema-sql"],
 )
 def test_database_commands_are_real(target: str) -> None:
     result = subprocess.run(
@@ -55,14 +56,43 @@ def test_migration_sql_matches_schema_doc() -> None:
     assert result.returncode == 0, result.stderr
 
 
-def test_schema_drift_is_detected(tmp_path: Path) -> None:
-    doc = tmp_path / "schema.md"
-    doc.write_text("# x\n\n```sql\nCREATE TABLE a (id int);\n```\n", encoding="utf-8")
-    stale = tmp_path / "0001.sql"
-    stale.write_text("-- stale\n", encoding="utf-8")
+_TWO_MIGRATION_DOC = (
+    "# x\n\n```sql\nCREATE TABLE a (id int);\n```\n\n"
+    "```sql\n-- migration: 0002_more\nCREATE TABLE b (id int);\n```\n\n"
+    "```sql\nCREATE TABLE c (id int);\n```\n"
+)
+
+
+def _extract(*args: str) -> subprocess.CompletedProcess[str]:
     script = str(ROOT / "scripts/extract_schema_sql.py")
-    args = ["--check", "--doc", str(doc), "--output", str(stale)]
-    result = subprocess.run([sys.executable, script, *args], capture_output=True, text=True)
+    return subprocess.run([sys.executable, script, *args], capture_output=True, text=True)
+
+
+def test_schema_blocks_are_grouped_by_migration_tag(tmp_path: Path) -> None:
+    doc = tmp_path / "schema.md"
+    doc.write_text(_TWO_MIGRATION_DOC, encoding="utf-8")
+    out = tmp_path / "sql"
+    assert _extract("--doc", str(doc), "--output-dir", str(out)).returncode == 0
+    first = (out / "0001_initial.sql").read_text(encoding="utf-8")
+    second = (out / "0002_more.sql").read_text(encoding="utf-8")
+    assert "TABLE a" in first and "TABLE c" in first and "TABLE b" not in first
+    assert "TABLE b" in second and "TABLE a" not in second
+    assert _extract("--check", "--doc", str(doc), "--output-dir", str(out)).returncode == 0
+
+
+@pytest.mark.parametrize("damage", ["edit", "delete", "extra"])
+def test_schema_drift_is_detected(tmp_path: Path, damage: str) -> None:
+    doc = tmp_path / "schema.md"
+    doc.write_text(_TWO_MIGRATION_DOC, encoding="utf-8")
+    out = tmp_path / "sql"
+    _extract("--doc", str(doc), "--output-dir", str(out))
+    if damage == "edit":
+        (out / "0002_more.sql").write_text("-- stale\n", encoding="utf-8")
+    elif damage == "delete":
+        (out / "0002_more.sql").unlink()
+    else:
+        (out / "0003_orphan.sql").write_text("-- not in doc\n", encoding="utf-8")
+    result = _extract("--check", "--doc", str(doc), "--output-dir", str(out))
     assert result.returncode == 1
     assert "out of date" in result.stderr
 

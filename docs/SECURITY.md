@@ -40,6 +40,7 @@
 
 - Sign in with Apple only at launch; backend issues JWT (15 min) + rotating refresh token (30 days), stored in Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).
 - Server derives `user_id` from token; every DB transaction runs `SET LOCAL app.user_id` under role `forma_app` (DATABASE_SCHEMA §9).
+- Database roles (D-010, DATABASE_SCHEMA §13): the API logs in as `forma_api`, which is `NOINHERIT` with non-inheriting memberships, so a connection can do nothing until a transaction runs `SET LOCAL ROLE`. User-scoped work runs as `forma_app`; pre-auth work (sign-in, refresh, rate-limit counters, session checks) runs as `forma_auth`, which can read only `users (id, apple_sub, status)`, write the auth tables and append audit events, and has no route to health data. No application role has `BYPASSRLS`. Login roles and memberships are provisioned outside migrations (`make db-roles`; infrastructure in deployed environments, password from the secrets manager).
 - Internal roles: engineer (no prod data access by default), on-call (metadata only), break-glass admin (time-boxed, two-person approval, fully audited).
 - Voice: LiveKit participant tokens scoped to one room, TTL ≤ 10 min to join; agent worker authenticates to Core API with mTLS + signed service token carrying the user's scope.
 - VoIP push and APNs keys stored in a secrets manager; rotated annually or on suspicion.

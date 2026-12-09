@@ -18,7 +18,7 @@ if config.config_file_name is not None:
 def _database_url() -> str:
     # Tests pass an explicit URL; otherwise use FORMA_DATABASE_URL via Settings.
     explicit = config.attributes.get("database_url")
-    return explicit or get_settings().resolved_database_url()
+    return explicit or get_settings().resolved_migration_url()
 
 
 def _run(connection: Connection) -> None:
