@@ -27,12 +27,44 @@ def test_backend_is_installed_outside_repository(tmp_path: Path) -> None:
     assert result.stdout.strip() == "0.0.0"
 
 
-@pytest.mark.parametrize("target", ["db-migrate", "db-test-migrations", "eval-smoke", "ios-test"])
+@pytest.mark.parametrize("target", ["eval-smoke", "ios-test"])
 def test_unimplemented_commands_fail_with_actionable_message(target: str) -> None:
     result = subprocess.run(["make", target], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode != 0
     assert "not implemented" in result.stderr
     assert "docs/DEVELOPMENT.md" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "target", ["db-up", "db-down", "db-reset", "db-migrate", "db-test-migrations", "schema-sql"]
+)
+def test_database_commands_are_real(target: str) -> None:
+    result = subprocess.run(
+        ["make", "-n", target], cwd=ROOT, capture_output=True, text=True, check=True
+    )
+    assert "not implemented" not in result.stdout + result.stderr
+    assert "exit 2" not in result.stdout
+
+
+def test_migration_sql_matches_schema_doc() -> None:
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/extract_schema_sql.py"), "--check"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_schema_drift_is_detected(tmp_path: Path) -> None:
+    doc = tmp_path / "schema.md"
+    doc.write_text("# x\n\n```sql\nCREATE TABLE a (id int);\n```\n", encoding="utf-8")
+    stale = tmp_path / "0001.sql"
+    stale.write_text("-- stale\n", encoding="utf-8")
+    script = str(ROOT / "scripts/extract_schema_sql.py")
+    args = ["--check", "--doc", str(doc), "--output", str(stale)]
+    result = subprocess.run([sys.executable, script, *args], capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "out of date" in result.stderr
 
 
 @pytest.mark.parametrize(

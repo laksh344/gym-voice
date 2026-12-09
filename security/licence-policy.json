@@ -1,4 +1,7 @@
 {
+  "notes": {
+    "MPL-2.0": "Approved 2026-12-09 for unmodified third-party packages (e.g. certifi via httpx). MPL is file-level copyleft: if we ever modify an MPL-licensed file, that file's source must be published under MPL-2.0. Never vendor or patch MPL files into proprietary paths."
+  },
   "allowed_python_licences": [
     "MIT",
     "MIT License",
@@ -10,6 +13,9 @@
     "Apache-2.0 OR BSD-2-Clause",
     "MIT OR Apache-2.0",
     "Python Software Foundation License",
-    "PSF-2.0"
+    "PSF-2.0",
+    "MIT AND PSF-2.0",
+    "MPL-2.0",
+    "Mozilla Public License 2.0 (MPL 2.0)"
   ]
 }
