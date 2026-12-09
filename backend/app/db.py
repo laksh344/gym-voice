@@ -16,6 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from app.settings import Settings
 
 APP_ROLE = "forma_app"
+# Pre-auth role (D-010): users' identity columns, auth tables, audit inserts only.
+AUTH_ROLE = "forma_auth"
 
 
 def create_engine(settings: Settings) -> AsyncEngine:
@@ -35,6 +37,18 @@ async def begin_user_scope(conn: AsyncConnection, user_id: UUID) -> None:
     """Switch the current transaction to forma_app acting for ``user_id``."""
     await conn.execute(text(f"SET LOCAL ROLE {APP_ROLE}"))
     await conn.execute(text("SELECT set_config('app.user_id', :uid, true)"), {"uid": str(user_id)})
+
+
+async def begin_auth_scope(conn: AsyncConnection) -> None:
+    """Switch the current transaction to forma_auth (no user known yet)."""
+    await conn.execute(text(f"SET LOCAL ROLE {AUTH_ROLE}"))
+
+
+@asynccontextmanager
+async def auth_transaction(engine: AsyncEngine) -> AsyncGenerator[AsyncConnection]:
+    async with engine.begin() as conn:
+        await begin_auth_scope(conn)
+        yield conn
 
 
 @asynccontextmanager

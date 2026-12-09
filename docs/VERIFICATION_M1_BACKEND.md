@@ -141,8 +141,77 @@ reverted):
 | 4 | Downgrade forgets to revoke a `forma_auth` grant | `test_0002_downgrade_restores_0001_catalog_exactly` |
 | 5 | Downgrade revokes `forma_auth` from `forma_api` | `test_downgrade_keeps_cluster_roles_and_other_databases_working`, `test_api_role_memberships_do_not_inherit` |
 
+## Auth API (PR B, `feat/m1-auth-api`)
+
+Scope:
+- Sign in with Apple verification, with a JWKS cache.
+- EdDSA access tokens.
+- HMAC-derived refresh tokens bound to the Idempotency-Key (D-012).
+- Rotation with reuse detection, under one family-row locking strategy.
+- `current_session`, which checks on every request that the session and account are still active.
+- Shared Postgres rate limits (D-011).
+- `POST /v1/auth/apple`, `/refresh`, `/logout`, `/revoke-all` and `GET /v1/auth/session`.
+
+New dependencies, all on licences already allowed or approved (see `security/licence-policy.json`):
+- PyJWT[crypto] (MIT).
+- cryptography (`Apache-2.0 OR BSD-3-Clause`).
+- httpx (BSD-3-Clause), now a runtime dependency.
+- cffi (`MIT-0`), pulled in by cryptography.
+
+Local run on WSL2 Ubuntu, PostgreSQL 17.12 + pgvector in Docker:
+
+| Check | Result |
+|---|---|
+| `make lint` | clean |
+| `make backend-typecheck` | 0 errors |
+| `make backend-test` | 101 passed |
+| `make db-test-migrations` | 65 passed |
+| `make licence-check` | passed (50 dependencies) |
+| `make hooks-check` | passed |
+| Race tests repeated 5 times | 7/7 each run |
+
+The `make backend-test` count includes 60 new auth unit tests.
+
+| Plan item | Tests |
+|---|---|
+| R1 locking, commit before 401 | `test_auth_concurrency.py`. Lost-update races hold the family lock from a third connection so both requests queue in a fixed order: same key gives Issued + Replayed (same token); different keys give Issued + Reused; old-token reuse racing new-token refresh and revoke-all racing refresh, in both orders, leave the family revoked and no usable token; concurrent sign-in retries create one session. `test_refresh_rotates_and_reuse_revokes_the_family_before_401` reads the revocation and audit row from a separate connection |
+| R2 revoked access tokens | Logout, revoke-all and reuse detection each make a previously issued access token return 401. So do accounts that become `suspended`/`deleting`/`deleted`, which also cannot refresh or sign in. A token naming another user's session is rejected |
+| R3 retry contract | Lost-response retry with the same key returns the identical refresh token, and the family stays active. A different key, a retry after the new token was used, or a retry after 48 h is reuse. The same contract holds for sign-in |
+| R6 rate limits | Two app instances with separate engines share one limit; the (N+1)th request returns 429 with `Retry-After`, and the next window resets it (injected clock). Per-account sign-in limit |
+| R7 18+ | `adult_declared: false` returns 403 with the database unreachable, so nothing was looked up. In the database test, no row or rate-limit counter changes. An existing account sending `false` gets 403 with no new session; omitting the field signs in |
+| R8 claims | Each required claim missing, for Apple and backend tokens; wrong types (string/float/bool `exp`/`iat`, non-string or non-UUID `sub`/`sid`, non-string `nonce`/`jti`); wrong `iss`/`aud`; nonce mismatch; unknown `kid`; `alg=none`; HS256 signed with the public key; non-RS256 Apple tokens |
+| Logs | Full flow under TestClient: no Apple `sub`, install ID or tokens in log output |
+
+Mutation checks. Each edit was applied to a clean tree, the auth tests were run, and the edit was reverted:
+
+| # | Mutation | Failing tests |
+|---|---|---|
+| 1 | Refresh reads the family without `FOR UPDATE` | both same-token race tests (unique-violation crashes) |
+| 2 | Reuse raises a 401 inside the transaction (rolls back the revocation) | 8, including `…revokes_the_family_before_401` and all reuse/retry tests |
+| 3 | `current_session` skips the session/account check | 8: the inactive-account, logout, revoke-all, reuse and cross-user tests |
+| 4 | Sign-in without the advisory lock | `test_concurrent_sign_in_retries_create_one_session` |
+| 5 | The explicit under-18 refusal is not checked before the rate limiter | the unit test with an unreachable database, and the counter test |
+| 6 | Refresh replay ignores the Idempotency-Key | 5 reuse tests, including both different-key races |
+| 7 | Access tokens decoded with `require=[]` | none: each claim is also rejected independently. `iss`/`aud` by PyJWT's issuer and audience checks, `sub`/`sid`/`jti` by the type checks, `exp`/`iat` by the integer clock check. The `require` list is defence in depth |
+
+Manual run under uvicorn (`local`, synthetic Apple key, ephemeral keys, IP limit 6/min):
+
+| Step | Result |
+|---|---|
+| Sign-up | 200 |
+| `GET /session` | 200 |
+| Refresh | 200 |
+| Lost-response retry | 200, same token |
+| Reuse with a new key | 401 `invalid-refresh-token` |
+| Newer token after that | 401 |
+| Database | family `revoked/reuse_detected`; audit `auth.user_created, auth.signed_in, auth.refresh_reuse_detected` |
+| 7th refresh in the window | 429 with `Retry-After` |
+
+The log held 21 lines and contained none of the Apple `sub`, install ID, identity token, access token or refresh tokens. The only `127.0.0.1` was uvicorn's own bind-address line.
+
 ## Remaining scope
 
-The auth API (PR B: Sign in with Apple, JWT, refresh rotation, rate limiter), consent,
-the tool gateway, agent runtime, engines, agent evaluations and iOS tests are not
-implemented.
+Consent, the tool gateway, agent runtime, engines, agent evaluations and iOS tests are
+not implemented. Apple bundle/Services IDs are configuration only, set once the developer
+account exists. Abandoned rate-limit buckets are removed only on write. The hourly sweep
+in DATABASE_SCHEMA §12 belongs with the scheduler.

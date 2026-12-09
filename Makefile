@@ -65,7 +65,7 @@ db-migrate: ## Apply Alembic migrations as the owner account (FORMA_DB_USER).
 db-roles: ## Provision the API login role (forma_api, NOINHERIT); run after db-migrate.
 	$(RUN) python scripts/provision_roles.py
 
-db-test-migrations: ## Schema drift check, then migration/constraint/RLS tests on a throwaway DB.
+db-test-migrations: ## Schema drift check, then migration, RLS, privilege and auth API tests on a throwaway DB.
 	$(RUN) python scripts/extract_schema_sql.py --check
 	$(RUN) pytest backend/tests -m integration
 

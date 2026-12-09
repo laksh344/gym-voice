@@ -10,12 +10,35 @@ credentials. FORMA_DATABASE_URL / FORMA_TEST_ADMIN_URL, when set, override that
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
 _DRIVER = "postgresql+asyncpg"
 _ADMIN_DATABASE = "postgres"
+
+# Environments where missing auth keys may be generated per process (with a warning).
+EPHEMERAL_KEY_ENVS: frozenset[str] = frozenset({"local", "test", "ci"})
+
+
+class RateLimit(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    limit: int = Field(ge=1)
+    window_s: int = Field(ge=1, le=86_400)
+
+
+class AuthRateLimits(BaseModel):
+    """Fixed-window auth limits (SECURITY §4, D-011). Override with FORMA_AUTH_RATE_LIMITS
+    as JSON, e.g. ``{"ip": {"limit": 60, "window_s": 60}}``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Per client IP, separately for sign-in and refresh.
+    ip: RateLimit = RateLimit(limit=30, window_s=60)
+    # Per Apple account (sign-in) and per session family (refresh).
+    apple_sub: RateLimit = RateLimit(limit=10, window_s=300)
+    refresh_family: RateLimit = RateLimit(limit=10, window_s=60)
 
 
 class Settings(BaseSettings):
@@ -42,6 +65,24 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     migration_database_url: SecretStr | None = None
     test_admin_url: SecretStr | None = None
+
+    # Auth (TRD ADR-007, SECURITY §3/§4). Keys are required outside EPHEMERAL_KEY_ENVS.
+    # Ed25519 private key, PKCS#8 PEM, signing backend access tokens.
+    jwt_private_key: SecretStr | None = None
+    # base64url, at least 32 bytes: derives refresh tokens and rate-limit buckets.
+    refresh_token_key: SecretStr | None = None
+    jwt_issuer: str = "urn:forma:api"
+    jwt_audience: str = "urn:forma:app"
+    access_token_ttl_s: int = Field(default=900, ge=60, le=3600)
+    refresh_token_ttl_s: int = Field(default=30 * 86_400, ge=3600)
+    # Idempotency replay window for sign-in and refresh retries (TRD §4.3).
+    idempotency_window_s: int = Field(default=48 * 3600, ge=60)
+    # Sign in with Apple: accepted `aud` values (bundle / Services IDs). Empty rejects all.
+    apple_audiences: tuple[str, ...] = ()
+    apple_jwks_url: str = "https://appleid.apple.com/auth/keys"
+    auth_rate_limits: AuthRateLimits = AuthRateLimits()
+    # Reverse proxies whose X-Forwarded-For entries are trusted; 0 = use the socket peer.
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=5)
 
     def _url_for(self, user: str, password: SecretStr, database: str) -> str:
         return URL.create(
