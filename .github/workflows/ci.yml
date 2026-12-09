@@ -3,7 +3,7 @@ name: Scaffold CI
 on:
   pull_request:
   push:
-    branches: [main, chore/m1-scaffold]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -15,9 +15,29 @@ concurrency:
 
 jobs:
   scaffold:
+    # Job name is the required status check on main; rename only together with branch protection.
     name: Linux scaffold checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    services:
+      postgres:
+        # Same digest as docker-compose.yml.
+        image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+        env:
+          POSTGRES_USER: forma
+          POSTGRES_PASSWORD: forma
+          POSTGRES_DB: forma
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U forma -d forma"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      FORMA_ENV: ci
+      FORMA_DATABASE_URL: postgresql+asyncpg://forma:forma@127.0.0.1:5432/forma
+      FORMA_TEST_ADMIN_URL: postgresql+asyncpg://forma:forma@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -32,8 +52,12 @@ jobs:
         run: make lint
       - name: Strict backend type check
         run: make backend-typecheck
-      - name: Scaffold tests
+      - name: Unit and tooling tests
         run: make backend-test
+      - name: Apply migrations
+        run: make db-migrate
+      - name: Migration, constraint and RLS tests
+        run: make db-test-migrations
       - name: Dependency licences and asset import gate
         run: make licence-check
       - name: Repository hooks
@@ -46,10 +70,11 @@ jobs:
         if: always()
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
-          ## M1 scaffold checks only
-          This workflow checks repository tooling and the empty Python package.
-          Not implemented: database migrations/constraints/RLS tests, agent
-          evaluations, iOS build/simulator tests, full SAST and dependency auditing.
-          No macOS runner is used. Add one with the first Swift package.
+          ## M1 checks
+          Covered: lint, strict typing, unit/tooling tests, migration 0001 round trip,
+          the 13 schema behaviour checks (RLS, constraints, append-only audit) as role
+          forma_app on PostgreSQL 17 + pgvector, licence gate and hooks.
+          Not implemented: auth, agent evaluations, iOS build/simulator tests, full SAST
+          and dependency auditing. No macOS runner is used.
           A green run does not complete M1 or any product release gate.
           SUMMARY

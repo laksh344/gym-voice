@@ -3,7 +3,14 @@ name = "forma-backend"
 version = "0.0.0"
 description = "Forma backend package scaffold; no application behavior yet"
 requires-python = ">=3.13,<3.14"
-dependencies = []
+dependencies = [
+    "alembic>=1.14,<2",
+    "asyncpg>=0.30,<1",
+    "fastapi>=0.115,<1",
+    "pydantic-settings>=2.7,<3",
+    "sqlalchemy[asyncio]>=2.0.36,<2.1",
+    "uvicorn>=0.34,<1",
+]
 
 [build-system]
 requires = ["uv_build==0.11.4"]

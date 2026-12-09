@@ -2,17 +2,20 @@
 
 ## Scope and command status
 
-This is the repository/tooling slice of M1 (ROADMAP section 3), not the complete
-foundation milestone. Python 3.13 and Swift 6 are prescribed by AGENTS.md.
-The backend package is empty. No service, auth, consent, engine, schema or provider
-integration is implemented. The Swift folders contain only Git placeholders.
+This covers the M1 repository scaffold plus the backend skeleton (ROADMAP section 3),
+not the complete foundation milestone. Python 3.13 and Swift 6 are prescribed by AGENTS.md.
+The backend has a FastAPI app with health endpoints, settings, PII-safe JSON logging
+and problem+json errors, plus Alembic migration 0001 (the full DATABASE_SCHEMA.md).
+No auth, consent, agent, engine, tool or provider integration is implemented.
+The Swift folders contain only Git placeholders.
 
 | Command | Current behavior |
 | --- | --- |
 | `make help` | List every public Make target and its purpose. |
-| `make backend-setup` | `uv sync --locked --all-packages`; install development tools and empty backend package. |
-| `make backend-test` | Run pytest scaffold/tooling tests; empty collection is an error. |
-| `make backend-typecheck` | Strict Pyright over `backend/app`; currently only an empty package. |
+| `make backend-setup` | `uv sync --locked --all-packages`; install the backend and development tools. |
+| `make backend-run` | Run the API with reload on port 8000 (`/health`, `/health/ready`, `/docs`). |
+| `make backend-test` | Unit and tooling tests; no database needed (`-m "not integration"`). |
+| `make backend-typecheck` | Strict Pyright over `backend/app`. |
 | `make lint` | Python checks plus Swift lint if Swift source is present. |
 | `make lint-python` | Ruff lint and format checks, without edits. |
 | `make lint-swift` | Report no Swift source; once present, require macOS and both Swift tools. |
@@ -20,8 +23,11 @@ integration is implemented. The Swift folders contain only Git placeholders.
 | `make hooks-install` | Install Git pre-commit hooks in this checkout. |
 | `make hooks-check` | Run pinned hooks against all tracked files. |
 | `make licence-check` | Check Python dependency licences, explicit source notices and asset imports. |
-| `make db-migrate` | Fail: Alembic migration 0001 is not implemented. |
-| `make db-test-migrations` | Fail: migration/constraint/RLS tests are not implemented. |
+| `make db-up` / `make db-down` | Start (and wait for healthy) / stop local Postgres 17 + pgvector in Docker. |
+| `make db-reset` | Delete the local database volume and start a fresh one. |
+| `make schema-sql` | Regenerate `backend/migrations/sql/0001_initial.sql` from DATABASE_SCHEMA.md. |
+| `make db-migrate` | `alembic upgrade head` against `FORMA_DATABASE_URL`. |
+| `make db-test-migrations` | Schema drift check, then migration and the 13 schema behaviour tests on a throwaway DB. |
 | `make eval-smoke` | Fail: agent scenario runner is not implemented. |
 | `make ios-test` | Fail: Xcode workspace and simulator test scheme are not implemented. |
 
@@ -52,8 +58,6 @@ curl -LsSf https://astral.sh/uv/0.11.4/install.sh | sh
 mkdir -p ~/dev
 git clone https://github.com/laksh344/gym-voice.git ~/dev/forma-platform
 cd ~/dev/forma-platform
-# Until the scaffold branch is merged:
-git switch chore/m1-scaffold
 make backend-setup
 make hooks-install
 make lint
@@ -74,6 +78,46 @@ For a local clone before pushing, use `/mnt/c/dev/forma-platform` as the clone
 source. Set its `origin` to the GitHub URL before pushing; never store credentials
 in a remote URL or configuration committed to Git.
 
+## Local database (Docker)
+
+Postgres runs in Docker, so no `sudo` or system packages are needed in WSL.
+Install Docker Desktop on Windows and enable Settings → Resources → WSL Integration
+for Ubuntu. Then, in the WSL checkout:
+
+```sh
+cp .env.example .env     # optional; defaults match docker-compose.yml
+make db-up               # pgvector/pgvector:pg17, pinned by digest, on 127.0.0.1:5432
+make db-migrate          # apply migration 0001
+make db-test-migrations  # drift check + migration + 13 behaviour tests
+make backend-run         # http://127.0.0.1:8000/health/ready
+```
+
+Credentials in `docker-compose.yml` and `.env.example` are throwaway local defaults.
+Database settings have one source: `FORMA_DB_HOST/PORT/USER/PASSWORD/NAME`, read by
+both `docker compose` and the backend (app, Alembic, tests) from `.env`, with values
+exported in your shell taking precedence. The Makefile sets none of them. To move off
+port 5432, set only `FORMA_DB_PORT` in `.env`. `FORMA_DATABASE_URL` and
+`FORMA_TEST_ADMIN_URL` are optional full-URL overrides, used by CI.
+
+Migration 0001 is generated, never hand-edited: DATABASE_SCHEMA.md's `sql` blocks,
+concatenated in order, are written to `backend/migrations/sql/0001_initial.sql` by
+`make schema-sql`. A test fails if the two differ. Schema changes after 0001 are new
+Alembic revisions (expand → migrate → contract, AGENTS.md section 5).
+
+Downgrading 0001 drops only the tables and functions it created (parsed from its SQL),
+without `CASCADE`. If an unrelated object depends on one of them, the downgrade fails
+and rolls back rather than deleting it. Extensions and the cluster-wide `forma_app`
+role are kept because they may predate the migration.
+
+Integration tests create a database named `forma_test_<random>` on the server from
+`FORMA_TEST_ADMIN_URL` (or the `FORMA_DB_*` settings), migrate it, and drop it at the end. Each test runs in a
+rolled-back transaction as role `forma_app` with `app.user_id` set, as the API will.
+They fail, rather than skip, when the database is not reachable.
+
+`forma_app` is `NOLOGIN` (DATABASE_SCHEMA section 9). Tests connect as the database
+owner and `SET LOCAL ROLE forma_app`. A login role for the deployed API, granted
+membership in `forma_app` and never `BYPASSRLS`, is part of the auth milestone.
+
 ## VS Code and Claude Code
 
 Install VS Code on Windows and the Microsoft WSL extension. From Ubuntu, in the
@@ -90,18 +134,20 @@ iPhone simulator and record compatible SwiftFormat/SwiftLint versions. The first
 Swift package change must add a macOS CI job, Swift 6 concurrency checks and a
 real test scheme before merging. Keep `.swiftformat` and `.swiftlint.yml` now;
 do not invent a workspace or tests solely to make an iOS check appear green.
-Decide D-004 before selecting the application deployment target.
+The deployment target is iOS 26.0 (D-008 approved D-004, ADR-001).
 
 ## CI and hooks
 
-The workflow runs on Ubuntu for PRs and pushes to main and the scaffold branch.
-It runs locked setup, lint, strict type checking, pytest, hooks and licence checks.
+The workflow runs on Ubuntu for PRs and pushes to main. Its job, "Linux scaffold
+checks", is the required status check on `main`; rename it only together with the
+branch protection rule. It runs locked setup, lint, strict type checking, unit tests,
+migration 0001 and the integration tests against a `pgvector/pgvector:pg17` service
+container (same digest as docker-compose.yml), hooks and licence checks.
 GitHub Actions and upstream hooks are pinned to commits. Local hooks use the
 same locked Ruff and Make commands. Source formatting may modify files at commit
 time; inspect and stage those edits before retrying the commit.
 
-CI currently does not run DB/RLS/migration tests, LLM evaluations or iOS tests;
-its summary states that explicitly. No deployments or TestFlight uploads occur.
+CI does not run LLM evaluations or iOS tests; its summary states that explicitly. No deployments or TestFlight uploads occur.
 Full TRD section 10 SAST and vulnerability auditing remain follow-up work.
 Whitespace hooks preserve Markdown hard line breaks. Private-key detection is
 a limited hygiene check, not proof that a repository contains no secrets.
@@ -117,6 +163,9 @@ Manifests must be JSON objects; validating provenance claims is later work.
 New assets are blocked until a later change implements provenance validation and
 `asset_licenses` persistence; no art or food data is imported in this scaffold.
 Check tool licence changes during upgrades instead of broadening the allowlist blindly.
+MPL-2.0 was approved on 2026-12-09 for unmodified packages (certifi, via httpx); see
+the note in `security/licence-policy.json`. LGPL is not approved, which is why the
+database driver is asyncpg (Apache-2.0) rather than psycopg 3.
 
 ## Clean-checkout acceptance
 
@@ -130,17 +179,15 @@ make licence-check
 make backend-typecheck
 make hooks-check
 make help
-make db-migrate  # Expected nonzero; this is evidence, not a passing migration test.
+make db-up
+make db-migrate
+make db-test-migrations
 git status --short  # Must remain empty after the checks.
 ```
 
-Before enabling actual migration tests, read DATABASE_SCHEMA.md and SECURITY.md.
-Use a disposable database and an application role without BYPASSRLS. Implement the
-DDL constraint, isolation and append-only audit checks from EVALUATION section 7.2.
-Before the voice benchmark session, the founder must decide D-004 (iOS minimum)
-and D-005 (Coach Call/Gym Mode split), recording approvals in MASTER_CONTEXT section 9.
-The next implementation session is the backend skeleton plus migration 0001;
-this scaffold does not approve the remaining proposed architecture decisions.
+The integration tests cover the EVALUATION section 7.2 R1 DDL gate: constraints,
+RLS isolation and append-only audit. D-004 and D-005 are approved (D-008, D-009);
+the remaining proposed architecture decisions are not approved by this work.
 
 ## References
 

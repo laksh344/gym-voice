@@ -12,6 +12,7 @@ members = ["backend"]
 
 [dependency-groups]
 dev = [
+    "httpx>=0.28,<1",
     "pip-licenses>=5.0,<6",
     "pre-commit>=4.2,<5",
     "pyright>=1.1.400,<2",
@@ -29,10 +30,14 @@ include = ["*.py", "*.pyi", "*.ipynb"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
 [tool.pytest.ini_options]
 testpaths = ["backend/tests"]
 addopts = "-ra --strict-config --strict-markers --import-mode=importlib"
 markers = [
     "scaffold: repository and development tooling checks, not product tests",
-    "integration: database and service integration tests (not implemented yet)",
+    "integration: needs Postgres (FORMA_TEST_ADMIN_URL); run with make db-test-migrations",
+    "anyio: async test run by anyio's pytest plugin",
 ]
