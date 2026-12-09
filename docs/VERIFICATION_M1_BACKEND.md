@@ -1,0 +1,88 @@
+# M1 backend skeleton verification — 2026-12-09
+
+Scope: Docker Postgres, FastAPI skeleton (health, settings, logging, problem+json),
+Alembic migration 0001 and the schema behaviour tests. No auth, agent, engine, tool
+or iOS code was added.
+
+## Clean-checkout results
+
+Tested commit `d393462` from a new clone of `feat/m1-backend-skeleton` in WSL2
+Ubuntu (Python 3.13.12, uv 0.11.4) against `pgvector/pgvector:pg17` (PostgreSQL
+17.12) started with `make db-up`. The clone had no virtual environment or `.env`
+and remained clean after all checks.
+
+```text
+$ make backend-setup        Installed 47 packages
+$ make lint                 All checks passed! 18 files already formatted
+$ make backend-typecheck    0 errors, 0 warnings, 0 informations
+$ make backend-test         30 passed, 17 deselected
+$ make db-migrate           exit 0
+$ make db-test-migrations   Schema SQL matches DATABASE_SCHEMA.md. 17 passed
+$ make licence-check        Licence check passed: 46 Python dependencies
+$ make hooks-check          all hooks passed; Swift skipped (no Swift source)
+$ git status --short        (empty)
+```
+
+Integration tests (`make db-test-migrations`):
+
+```text
+test_migration.py::test_upgrade_downgrade_upgrade_round_trip PASSED
+test_migration.py::test_schema_shape_matches_review PASSED
+test_migration.py::test_every_user_owned_table_has_rls PASSED
+test_migration.py::test_app_role_cannot_bypass_rls PASSED
+test_schema_behaviour.py::test_01_cross_user_read_isolation PASSED
+test_schema_behaviour.py::test_02_cross_user_insert_blocked_by_rls PASSED
+test_schema_behaviour.py::test_03_temporal_fact_without_expiry_rejected PASSED
+test_schema_behaviour.py::test_04_unconfirmed_allergy_rejected PASSED
+test_schema_behaviour.py::test_05_confirmed_allergy_accepted PASSED
+test_schema_behaviour.py::test_06_t2_success_without_approval_rejected PASSED
+test_schema_behaviour.py::test_07_pstn_contact_rejected PASSED
+test_schema_behaviour.py::test_08_deleted_fact_with_content_rejected PASSED
+test_schema_behaviour.py::test_09_audit_log_is_append_only PASSED
+test_schema_behaviour.py::test_10_pgvector_knn_returns_nearest_own_rows PASSED
+test_schema_behaviour.py::test_11_updated_at_trigger_advances_timestamp PASSED
+test_schema_behaviour.py::test_12_approval_status_and_decision_time_consistent PASSED
+test_schema_behaviour.py::test_13_nutrition_target_below_1200_kcal_rejected PASSED
+17 passed
+```
+
+The schema matched the review record on PostgreSQL 17: 63 tables and 50 RLS
+policies (MASTER_CONTEXT section 11 recorded these on PostgreSQL 16). All checks
+run as `forma_app` (NOLOGIN, no BYPASSRLS, not superuser) with `app.user_id` set.
+Rejections assert the SQLSTATE and the specific constraint definition or RLS policy.
+
+## Mutation check
+
+To show the tests detect regressions, four rules were weakened in a throwaway copy
+of the migration SQL. Exactly the matching tests failed; the other 13 passed:
+
+| Weakened rule | Failing test |
+|---|---|
+| kcal floor lowered from 1,200 to 1,000 | `test_13_nutrition_target_below_1200_kcal_rejected` |
+| `pstn` added to `scheduled_contacts.kind` | `test_07_pstn_contact_rejected` |
+| SELECT/UPDATE/DELETE granted on `audit_events` | `test_09_audit_log_is_append_only` |
+| `FORCE ROW LEVEL SECURITY` removed from `users` | `test_every_user_owned_table_has_rls` |
+
+## Manual API run
+
+Under uvicorn: `/health` returned 200 with an `x-request-id` header; `/health/ready`
+returned 200 with the database up and 503 `application/problem+json`
+(`urn:forma:problem:database-unavailable`) with the container stopped. Log lines
+contained only allowlisted fields and route templates.
+
+Testing found that httpx logs full request URLs, query strings included, at INFO.
+`configure_logging` now raises the `httpx` and `httpcore` loggers to WARNING, and
+a unit test covers it.
+
+## Hosted checks
+
+[GitHub Actions run 48231739052](https://github.com/laksh344/gym-voice/actions/runs/48231739052)
+passed "Linux scaffold checks" for `d393462` on PR #3, including
+`Running upgrade -> 0001_initial`, the drift check and 17 integration tests against
+the Postgres service container. Check the PR's latest run after later commits.
+
+## Remaining scope
+
+Auth (Sign in with Apple, JWT, API login role with `forma_app` membership), consent,
+the tool gateway, agent runtime, engines, agent evaluations and iOS tests are not
+implemented.
