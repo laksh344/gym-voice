@@ -1175,6 +1175,9 @@ Implements TRD ADR-007 and SECURITY §3/§4 under decisions D-010 to D-012 (MAST
   per refresh generation. Only SHA-256 hashes of tokens and idempotency keys are stored. Every
   state change locks the family row (`SELECT … FOR UPDATE`) first, so rotation, reuse
   detection, logout and revoke-all are serialized per family.
+- **`forma_auth`** can change only `active` families (advance the generation, or revoke for
+  `reuse_detected`) and can set a token's `rotated_at` once. It cannot reactivate a family,
+  revoke for any other reason, or un-rotate a token.
 - **`forma_app`** can list its own families (no token data) and only move them from `active`
   to `revoked` for `logout` / `revoke_all`. It cannot create sessions, read or change tokens,
   or reactivate a family.
@@ -1244,16 +1247,19 @@ ALTER TABLE auth_rate_limits FORCE ROW LEVEL SECURITY;
 CREATE POLICY auth_families_auth_select ON auth_session_families FOR SELECT TO forma_auth USING (true);
 CREATE POLICY auth_families_auth_insert ON auth_session_families FOR INSERT TO forma_auth
   WITH CHECK (status = 'active' AND current_generation = 0);
+-- Only active families can change (never reactivated); forma_auth revokes only for reuse.
 CREATE POLICY auth_families_auth_update ON auth_session_families FOR UPDATE TO forma_auth
-  USING (true) WITH CHECK (true);
+  USING (status = 'active')
+  WITH CHECK (status = 'active' OR revoked_reason = 'reuse_detected');
 GRANT SELECT, INSERT ON auth_session_families TO forma_auth;
 GRANT UPDATE (status, current_generation, revoked_at, revoked_reason) ON auth_session_families TO forma_auth;
 
 CREATE POLICY auth_tokens_auth_select ON auth_refresh_tokens FOR SELECT TO forma_auth USING (true);
 CREATE POLICY auth_tokens_auth_insert ON auth_refresh_tokens FOR INSERT TO forma_auth
   WITH CHECK (rotated_at IS NULL);
+-- rotated_at is set once and never cleared.
 CREATE POLICY auth_tokens_auth_update ON auth_refresh_tokens FOR UPDATE TO forma_auth
-  USING (true) WITH CHECK (true);
+  USING (rotated_at IS NULL) WITH CHECK (rotated_at IS NOT NULL);
 GRANT SELECT, INSERT ON auth_refresh_tokens TO forma_auth;
 GRANT UPDATE (rotated_at) ON auth_refresh_tokens TO forma_auth;
 
