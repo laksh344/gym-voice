@@ -150,6 +150,15 @@ reverted):
 | P1 | The test fixture re-provisioned the server-wide `forma_api` with the checkout's password, and a test hard-coded the owner `forma` | Tests provision a disposable `forma_api_test_<random>` login with a random password through the same script, then drop it. The owner name is read from the server. `provision_roles.sql` refuses the current user and privileged roles | Suite run with `FORMA_DB_APP_PASSWORD` set to a different value, then checked that the real `forma_api` password and memberships were unchanged; no test role was left behind |
 | P2 | `forma_auth`'s UPDATE policies allowed every row and resulting state, so a revoked family could be reactivated | Families: `USING (status = 'active')`, `WITH CHECK (status = 'active' OR revoked_reason = 'reuse_detected')`. Tokens: `USING (rotated_at IS NULL)`, `WITH CHECK (rotated_at IS NOT NULL)` | `test_forma_auth_cannot_reactivate_or_unrotate` fails on `fae19cf`'s policies and passes now |
 
+### Second review fixes for PR A (after `07a1e06`)
+
+| Finding | Fix | Regression tests (fail on `07a1e06`) |
+|---|---|---|
+| Provisioning kept an existing login's elevated memberships; a login that was a member of the owner role could `SET ROLE` to it after provisioning | `provision_roles.sql` computes the login's direct and transitive memberships. If any role other than `forma_app`/`forma_auth` is reachable, it refuses before changing anything, and checks again after granting | `test_provisioning_refuses_a_login_with_other_memberships[direct, transitive]`, `test_provisioning_refuses_a_login_that_is_a_member_of_the_owner`; `test_provisioned_login_reaches_only_the_two_scoped_roles` |
+| The test DSN builder rebuilt `host:port`, so an omitted port became `None` and IPv6 lost its brackets | Only the credentials are replaced; the host/port text is kept verbatim | `test_login_dsn_keeps_host_and_port_verbatim[...]` (omitted port, IPv6 with and without port), `test_login_dsn_quotes_credentials` |
+
+After these fixes: `make backend-test` 46 passed, `make db-test-migrations` 43 passed.
+
 ## Remaining scope
 
 The auth API (PR B: Sign in with Apple, JWT, refresh rotation, rate limiter), consent,

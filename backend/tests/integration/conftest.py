@@ -102,6 +102,12 @@ def _load_provisioner() -> Any:
 
 
 @pytest.fixture(scope="session")
+def provisioner() -> Any:
+    """scripts/provision_roles.py, the code `make db-roles` runs."""
+    return _load_provisioner()
+
+
+@pytest.fixture(scope="session")
 def migrated_dsn(make_database: Callable[[], str]) -> str:
     """A database at head (migrations create the NOLOGIN roles forma_app/forma_auth)."""
     dsn = make_database()
@@ -148,17 +154,26 @@ def api_login(migrated_dsn: str, admin_dsn: str) -> Iterator[ApiLogin]:
     )
 
 
+def with_login(dsn: str, user: str, password: str) -> str:
+    """Replace only the credentials. The host/port text is kept verbatim, so an omitted
+    port stays omitted and an IPv6 literal keeps its brackets."""
+    parts = urlsplit(dsn)
+    host_port = parts.netloc.rpartition("@")[2]
+    netloc = f"{quote(user, safe='')}:{quote(password, safe='')}@{host_port}"
+    return urlunsplit(parts._replace(netloc=netloc))
+
+
+@pytest.fixture(scope="session")
+def dsn_with_login() -> Callable[[str, str, str], str]:
+    return with_login
+
+
 @pytest.fixture(scope="session")
 def as_api_login(api_login: ApiLogin) -> Callable[[str], str]:
     """DSN for the same database, logged in as the disposable API login role."""
 
     def build(dsn: str) -> str:
-        parts = urlsplit(dsn)
-        netloc = (
-            f"{quote(api_login.role)}:{quote(api_login.password, safe='')}"
-            f"@{parts.hostname}:{parts.port}"
-        )
-        return urlunsplit(parts._replace(netloc=netloc))
+        return with_login(dsn, api_login.role, api_login.password)
 
     return build
 

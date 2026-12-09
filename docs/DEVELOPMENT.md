@@ -134,7 +134,8 @@ it can do nothing until a transaction runs `SET LOCAL ROLE`. Migrations never cr
 login roles or grant memberships: `make db-roles` runs `scripts/sql/provision_roles.sql`
 as the owner, and deployed environments run the same script from infrastructure with
 the password from the secrets manager. The script refuses to repurpose the account running
-it or any privileged role.
+it, any privileged role, or a login that is already a member (directly or transitively) of
+any role other than `forma_app` and `forma_auth`.
 
 Integration tests never touch the real `forma_api`. Roles are server-wide, so resetting its
 password would break other databases on the same server. Instead, each test session
