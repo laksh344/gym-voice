@@ -205,6 +205,31 @@ def test_settings_build_database_url_from_env_file(
     assert settings.resolved_test_admin_url().endswith("@127.0.0.1:65432/postgres")
 
 
+def test_runtime_url_uses_api_login_role_and_migrations_use_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_db_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text(
+        "FORMA_DB_USER=owner\nFORMA_DB_PASSWORD=ownerpw\n"
+        "FORMA_DB_APP_USER=api\nFORMA_DB_APP_PASSWORD=apipw\n",
+        encoding="utf-8",
+    )
+    settings = Settings()
+    assert settings.resolved_database_url() == "postgresql+asyncpg://api:apipw@127.0.0.1:5432/forma"
+    assert (
+        settings.resolved_migration_url()
+        == "postgresql+asyncpg://owner:ownerpw@127.0.0.1:5432/forma"
+    )
+    assert (
+        settings.resolved_test_admin_url()
+        == "postgresql+asyncpg://owner:ownerpw@127.0.0.1:5432/postgres"
+    )
+    monkeypatch.setenv("FORMA_MIGRATION_DATABASE_URL", "postgresql+asyncpg://m:p@db.invalid/x")
+    assert Settings().resolved_migration_url() == "postgresql+asyncpg://m:p@db.invalid/x"
+    assert Settings().resolved_database_url().startswith("postgresql+asyncpg://api:")
+
+
 def test_shell_environment_overrides_env_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

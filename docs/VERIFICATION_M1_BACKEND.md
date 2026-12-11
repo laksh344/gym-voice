@@ -98,8 +98,69 @@ pass on the fix.
 After the fixes: lint clean, strict Pyright 0 errors, 36 unit/tooling tests and 19
 database tests passed, licence check and hooks passed.
 
+## Auth database layer (PR A, `feat/m1-auth-db`)
+
+Scope: DATABASE_SCHEMA §13 and migration `0002_auth` (session families, refresh tokens,
+rate-limit counters, `forma_auth`), migration grouping in the schema extractor, the
+`forma_api` login role provisioned by `make db-roles`, and the runtime/migration URL split.
+Decisions D-010 to D-012. The auth API itself is PR B.
+
+Local run on WSL2 Ubuntu (Linux-filesystem clone), PostgreSQL 17.12 + pgvector in Docker:
+`make lint` clean, `make backend-typecheck` 0 errors, `make backend-test` 41 passed (one new test for the
+runtime/migration URL split),
+`make db-migrate` applied `0001_initial -> 0002_auth`, `make db-roles` provisioned
+`forma_api`, `make db-test-migrations` 38 passed (39 after the review fixes), `make licence-check` and
+`make hooks-check` passed. The one pytest warning is Starlette's deprecation of
+`httpx` in `TestClient`, which predates this work.
+
+What the new database tests prove, each against the real roles:
+
+| Property | Tests |
+|---|---|
+| `forma_api` can do nothing without `SET ROLE`; role and memberships are NOINHERIT, no role has BYPASSRLS | `test_api_login_role_has_no_privileges_without_set_role`, `test_roles_cannot_bypass_rls[*]`, `test_api_role_memberships_do_not_inherit` |
+| `forma_auth` reads only `users (id, apple_sub, status)` and cannot reach 8 health/consent tables | `test_forma_auth_reads_only_identity_columns`, `test_forma_auth_cannot_reach_health_data[*]` |
+| `forma_auth` writes only what auth needs (no DELETE, inserts only active/unrotated rows) | `test_forma_auth_writes_only_what_auth_needs` |
+| `forma_auth` cannot reactivate a family, revoke for any reason but reuse, or un-rotate a token (review fix) | `test_forma_auth_cannot_reactivate_or_unrotate` |
+| `forma_app` lists only its own sessions, sees no token data, and can only move its own active sessions to `revoked` for `logout`/`revoke_all` | `test_forma_app_lists_only_its_own_sessions_without_token_data`, `test_forma_app_can_only_revoke_its_own_active_sessions` |
+| Session state CHECKs and the composite family/user FK | `test_session_state_constraints` |
+| Downgrade to 0001 restores the 0001 catalog exactly (tables, policies, table/column grants, schema ACL, functions) | `test_0002_downgrade_restores_0001_catalog_exactly` |
+| Downgrading one database leaves roles and memberships intact for every other database in the cluster | `test_downgrade_keeps_cluster_roles_and_other_databases_working` |
+
+Testing found that `ALTER ROLE … NOINHERIT` alone is not enough on PostgreSQL 16+,
+where inheritance is a property of each membership grant. `provision_roles.sql` now grants
+`WITH INHERIT FALSE, SET TRUE, ADMIN FALSE`, and `test_api_role_memberships_do_not_inherit`
+checks `pg_auth_members`.
+
+Mutation checks (each edit applied to a clean tree, `make db-test-migrations` run, then
+reverted):
+
+| # | Mutation | Failing tests |
+|---|---|---|
+| 1 | Widen `forma_app`'s revoke policy to any status/reason | `test_forma_app_can_only_revoke_its_own_active_sessions` |
+| 2 | `GRANT SELECT ON memory_facts TO forma_auth` | `test_forma_auth_cannot_reach_health_data[memory_facts]`, `test_0002_downgrade_restores_0001_catalog_exactly` |
+| 3 | Provision the API login as INHERIT (role and memberships) | `test_api_login_role_has_no_privileges_without_set_role`, `test_roles_cannot_bypass_rls[<api login>-True-False]`, `test_api_role_memberships_do_not_inherit` |
+| 4 | Downgrade forgets to revoke a `forma_auth` grant | `test_0002_downgrade_restores_0001_catalog_exactly` |
+| 5 | Downgrade revokes every `forma_auth` membership | `test_downgrade_keeps_cluster_roles_and_other_databases_working`, `test_api_role_memberships_do_not_inherit` |
+| 6 | `forma_auth` UPDATE policies back to `USING (true) WITH CHECK (true)` (review fix) | `test_forma_auth_cannot_reactivate_or_unrotate` |
+
+### Review fixes for PR A (after `fae19cf`)
+
+| # | Finding | Fix | Regression evidence |
+|---|---|---|---|
+| P1 | The test fixture re-provisioned the server-wide `forma_api` with the checkout's password, and a test hard-coded the owner `forma` | Tests provision a disposable `forma_api_test_<random>` login with a random password through the same script, then drop it. The owner name is read from the server. `provision_roles.sql` refuses the current user and privileged roles | Suite run with `FORMA_DB_APP_PASSWORD` set to a different value, then checked that the real `forma_api` password and memberships were unchanged; no test role was left behind |
+| P2 | `forma_auth`'s UPDATE policies allowed every row and resulting state, so a revoked family could be reactivated | Families: `USING (status = 'active')`, `WITH CHECK (status = 'active' OR revoked_reason = 'reuse_detected')`. Tokens: `USING (rotated_at IS NULL)`, `WITH CHECK (rotated_at IS NOT NULL)` | `test_forma_auth_cannot_reactivate_or_unrotate` fails on `fae19cf`'s policies and passes now |
+
+### Second review fixes for PR A (after `07a1e06`)
+
+| Finding | Fix | Regression tests (fail on `07a1e06`) |
+|---|---|---|
+| Provisioning kept an existing login's elevated memberships; a login that was a member of the owner role could `SET ROLE` to it after provisioning | `provision_roles.sql` computes the login's direct and transitive memberships. If any role other than `forma_app`/`forma_auth` is reachable, it refuses before changing anything, and checks again after granting | `test_provisioning_refuses_a_login_with_other_memberships[direct, transitive]`, `test_provisioning_refuses_a_login_that_is_a_member_of_the_owner`; `test_provisioned_login_reaches_only_the_two_scoped_roles` |
+| The test DSN builder rebuilt `host:port`, so an omitted port became `None` and IPv6 lost its brackets | Only the credentials are replaced; the host/port text is kept verbatim | `test_login_dsn_keeps_host_and_port_verbatim[...]` (omitted port, IPv6 with and without port), `test_login_dsn_quotes_credentials` |
+
+After these fixes: `make backend-test` 46 passed, `make db-test-migrations` 43 passed.
+
 ## Remaining scope
 
-Auth (Sign in with Apple, JWT, API login role with `forma_app` membership), consent,
+The auth API (PR B: Sign in with Apple, JWT, refresh rotation, rate limiter), consent,
 the tool gateway, agent runtime, engines, agent evaluations and iOS tests are not
 implemented.

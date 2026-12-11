@@ -25,9 +25,10 @@ The Swift folders contain only Git placeholders.
 | `make licence-check` | Check Python dependency licences, explicit source notices and asset imports. |
 | `make db-up` / `make db-down` | Start (and wait for healthy) / stop local Postgres 17 + pgvector in Docker. |
 | `make db-reset` | Delete the local database volume and start a fresh one. |
-| `make schema-sql` | Regenerate `backend/migrations/sql/0001_initial.sql` from DATABASE_SCHEMA.md. |
-| `make db-migrate` | `alembic upgrade head` against `FORMA_DATABASE_URL`. |
-| `make db-test-migrations` | Schema drift check, then migration and the 13 schema behaviour tests on a throwaway DB. |
+| `make schema-sql` | Regenerate `backend/migrations/sql/<revision>.sql` from DATABASE_SCHEMA.md. |
+| `make db-migrate` | `alembic upgrade head` as the database owner (migration URL). |
+| `make db-roles` | Create or update the API login role `forma_api` (idempotent); run after `db-migrate`. |
+| `make db-test-migrations` | Schema drift check, then migration, downgrade, privilege and schema behaviour tests on a throwaway DB. |
 | `make eval-smoke` | Fail: agent scenario runner is not implemented. |
 | `make ios-test` | Fail: Xcode workspace and simulator test scheme are not implemented. |
 
@@ -87,8 +88,9 @@ for Ubuntu. Then, in the WSL checkout:
 ```sh
 cp .env.example .env     # optional; defaults match docker-compose.yml
 make db-up               # pgvector/pgvector:pg17, pinned by digest, on 127.0.0.1:5432
-make db-migrate          # apply migration 0001
-make db-test-migrations  # drift check + migration + 13 behaviour tests
+make db-migrate          # apply migrations 0001_initial and 0002_auth
+make db-roles            # create/update the forma_api login role
+make db-test-migrations  # drift check + migration, privilege and behaviour tests
 make backend-run         # http://127.0.0.1:8000/health/ready
 ```
 
@@ -96,27 +98,50 @@ Credentials in `docker-compose.yml` and `.env.example` are throwaway local defau
 Database settings have one source: `FORMA_DB_HOST/PORT/USER/PASSWORD/NAME`, read by
 both `docker compose` and the backend (app, Alembic, tests) from `.env`, with values
 exported in your shell taking precedence. The Makefile sets none of them. To move off
-port 5432, set only `FORMA_DB_PORT` in `.env`. `FORMA_DATABASE_URL` and
-`FORMA_TEST_ADMIN_URL` are optional full-URL overrides, used by CI.
+port 5432, set only `FORMA_DB_PORT` in `.env`.
 
-Migration 0001 is generated, never hand-edited: DATABASE_SCHEMA.md's `sql` blocks,
-concatenated in order, are written to `backend/migrations/sql/0001_initial.sql` by
-`make schema-sql`. A test fails if the two differ. Schema changes after 0001 are new
-Alembic revisions (expand → migrate → contract, AGENTS.md section 5).
+The settings build three URLs from those parts:
+
+| URL | Role | Used by | Full-URL override |
+|---|---|---|---|
+| Runtime | `FORMA_DB_APP_USER` (`forma_api`) | the API | `FORMA_DATABASE_URL` |
+| Migration | `FORMA_DB_USER` (owner) | Alembic, `make db-roles` | `FORMA_MIGRATION_DATABASE_URL` |
+| Test admin | `FORMA_DB_USER` on database `postgres` | integration tests | `FORMA_TEST_ADMIN_URL` |
+
+Migration SQL is generated, never hand-edited: DATABASE_SCHEMA.md's `sql` blocks are
+grouped by a first-line `-- migration: <revision>` tag (untagged blocks belong to
+`0001_initial`), concatenated in order and written to
+`backend/migrations/sql/<revision>.sql` by `make schema-sql`. A test fails if any file
+differs, is missing or has no matching blocks. Each schema change is a new tagged block
+plus a new Alembic revision (expand → migrate → contract, AGENTS.md section 5).
 
 Downgrading 0001 drops only the tables and functions it created (parsed from its SQL),
 without `CASCADE`. If an unrelated object depends on one of them, the downgrade fails
 and rolls back rather than deleting it. Extensions and the cluster-wide `forma_app`
-role are kept because they may predate the migration.
+role are kept because they may predate the migration. Downgrading 0002 drops its three
+tables and its two `users` policies and revokes only the grants it made; it never drops
+`forma_auth` or changes role memberships, because roles are shared by every database in
+the cluster. A test checks that the downgrade restores the 0001 catalog exactly.
 
 Integration tests create a database named `forma_test_<random>` on the server from
 `FORMA_TEST_ADMIN_URL` (or the `FORMA_DB_*` settings), migrate it, and drop it at the end. Each test runs in a
 rolled-back transaction as role `forma_app` with `app.user_id` set, as the API will.
 They fail, rather than skip, when the database is not reachable.
 
-`forma_app` is `NOLOGIN` (DATABASE_SCHEMA section 9). Tests connect as the database
-owner and `SET LOCAL ROLE forma_app`. A login role for the deployed API, granted
-membership in `forma_app` and never `BYPASSRLS`, is part of the auth milestone.
+`forma_app` and `forma_auth` are `NOLOGIN` (DATABASE_SCHEMA sections 9 and 13). The API
+logs in as `forma_api`, which is `NOINHERIT` with non-inheriting memberships in both, so
+it can do nothing until a transaction runs `SET LOCAL ROLE`. Migrations never create
+login roles or grant memberships: `make db-roles` runs `scripts/sql/provision_roles.sql`
+as the owner, and deployed environments run the same script from infrastructure with
+the password from the secrets manager. The script refuses to repurpose the account running
+it, any privileged role, or a login that is already a member (directly or transitively) of
+any role other than `forma_app` and `forma_auth`.
+
+Integration tests never touch the real `forma_api`. Roles are server-wide, so resetting its
+password would break other databases on the same server. Instead, each test session
+provisions a disposable login, `forma_api_test_<random>` with a random password. It goes
+through the same script and is dropped at the end. The owner's name is read from the server
+(`SELECT current_user`), not assumed.
 
 ## VS Code and Claude Code
 
@@ -181,6 +206,7 @@ make hooks-check
 make help
 make db-up
 make db-migrate
+make db-roles
 make db-test-migrations
 git status --short  # Must remain empty after the checks.
 ```

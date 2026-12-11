@@ -29,35 +29,47 @@ class Settings(BaseSettings):
     # Local Docker defaults; same variable names as docker-compose.yml.
     db_host: str = "127.0.0.1"
     db_port: int = 5432
+    db_name: str = "forma"
+    # Owner account: migrations, role provisioning, test database admin. Never the API.
     db_user: str = "forma"
     db_password: SecretStr = SecretStr("forma")
-    db_name: str = "forma"
+    # API login role (NOINHERIT; SET LOCAL ROLE forma_app / forma_auth per transaction).
+    db_app_user: str = "forma_api"
+    db_app_password: SecretStr = SecretStr("forma_api")
     db_connect_timeout_s: float = 3.0
 
     # Full SQLAlchemy URLs (postgresql+asyncpg://...). Override the parts above.
     database_url: SecretStr | None = None
+    migration_database_url: SecretStr | None = None
     test_admin_url: SecretStr | None = None
 
-    def _url_for(self, database: str) -> str:
+    def _url_for(self, user: str, password: SecretStr, database: str) -> str:
         return URL.create(
             _DRIVER,
-            username=self.db_user,
-            password=self.db_password.get_secret_value(),
+            username=user,
+            password=password.get_secret_value(),
             host=self.db_host,
             port=self.db_port,
             database=database,
         ).render_as_string(hide_password=False)
 
     def resolved_database_url(self) -> str:
+        """Runtime URL for the API: logs in as the NOINHERIT app role."""
         if self.database_url is not None:
             return self.database_url.get_secret_value()
-        return self._url_for(self.db_name)
+        return self._url_for(self.db_app_user, self.db_app_password, self.db_name)
+
+    def resolved_migration_url(self) -> str:
+        """Owner URL for Alembic and role provisioning."""
+        if self.migration_database_url is not None:
+            return self.migration_database_url.get_secret_value()
+        return self._url_for(self.db_user, self.db_password, self.db_name)
 
     def resolved_test_admin_url(self) -> str:
-        """Server-level URL used to create and drop throwaway test databases."""
+        """Server-level owner URL used to create and drop throwaway test databases."""
         if self.test_admin_url is not None:
             return self.test_admin_url.get_secret_value()
-        return self._url_for(_ADMIN_DATABASE)
+        return self._url_for(self.db_user, self.db_password, _ADMIN_DATABASE)
 
 
 @lru_cache

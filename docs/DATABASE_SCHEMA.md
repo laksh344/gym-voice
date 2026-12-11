@@ -1,7 +1,7 @@
 # DATABASE_SCHEMA.md — Tables, Relationships & Constraints
 
 > **Status:** v1.0 · 2026-12-08 · PostgreSQL 17 target (DDL also executed successfully on PostgreSQL 16 + pgvector during review) · Implements TRD ADR-003
-> All SQL below is one migration (`0001_initial`), concatenated in order. Use it as the reference for Alembic migrations; do not hand-edit production.
+> All SQL below is one migration (`0001_initial`), concatenated in order, except blocks whose first line is `-- migration: <revision>` (from §13 on), which form that later migration. `scripts/extract_schema_sql.py` generates each migration's SQL from this file. Use it as the reference for Alembic migrations; do not hand-edit production.
 
 ## 1. Conventions
 
@@ -1032,7 +1032,7 @@ CREATE TABLE sync_mutations (
 
 ## 9. Row-level security, roles, triggers
 
-The API connects as `forma_app` (no `BYPASSRLS`) and sets `SET LOCAL app.user_id = '<uuid>'` at the start of every transaction. Background workers do the same per job. `forma_admin` (break-glass, `BYPASSRLS`) is used only through an audited procedure.
+User-scoped work runs as `forma_app` (no `BYPASSRLS`) with `SET LOCAL app.user_id = '<uuid>'` at the start of every transaction. Since migration 0002 (§13), the API logs in as `forma_api` (NOINHERIT) and switches with `SET LOCAL ROLE` to `forma_app`, or to `forma_auth` for sign-in and refresh. Background workers do the same per job. `forma_admin` (break-glass, `BYPASSRLS`) is used only through an audited procedure.
 
 ```sql
 DO $$
@@ -1112,7 +1112,8 @@ users ─┬─ user_profiles, agent_profiles, schedule_preferences (1:1)
        ├─ recovery_observations ; temporary_modes
        ├─ conversations ─< conversation_messages, conversation_summaries, voice_sessions
        ├─ responsibilities ─< responsibility_runs ; scheduled_contacts
-       └─ action_approvals ; tool_executions ; coach_decisions ; sync_mutations
+       ├─ action_approvals ; tool_executions ; coach_decisions ; sync_mutations
+       └─ auth_session_families ─< auth_refresh_tokens   (§13; plus auth_rate_limits, no user_id)
 catalogue: exercises ─< exercise_aliases, exercise_substitutes, exercise_assets >─ asset_licenses
            food_sources ─< food_items ─< household_measures ; recipes ─< recipe_ingredients ; food_prices
 governance: ruleset_versions, knowledge_sources, audit_events, deletion_requests
@@ -1154,3 +1155,132 @@ Every entity in the original master context is covered or explicitly scheduled �
 | voice audio | never stored by default (`audio_retained = false`) | — |
 | usage_ledger | 24 months | monthly |
 | audit_events | 24 months, pseudonymous | monthly partition drop |
+| auth_refresh_tokens | delete 7 days after `expires_at` | daily |
+| auth_session_families | delete 90 days after `revoked_at` (tokens cascade) | daily |
+| auth_rate_limits | delete windows older than the longest limit window | on write + hourly |
+
+## 13. Migration 0002_auth — sessions, refresh tokens, auth rate limits
+
+Implements TRD ADR-007 and SECURITY §3/§4 under decisions D-010 to D-012 (MASTER_CONTEXT §9).
+
+- **Roles.** `forma_auth` (NOLOGIN) is the only role that can reach rows before a user is known:
+  it looks up users by Apple `sub` and sessions by refresh-token hash. It can read just
+  `users (id, apple_sub, status)` and has no grant on any health table. The API logs in as
+  `forma_api` (LOGIN, NOINHERIT, no BYPASSRLS), a member of `forma_app` and `forma_auth` through
+  grants made `WITH INHERIT FALSE` (PostgreSQL 16+ sets inheritance per membership);
+  because it does not inherit, every transaction must `SET LOCAL ROLE` to one of them.
+  Login roles, passwords and memberships are cluster-wide, so they are provisioned outside
+  migrations (`scripts/sql/provision_roles.sql`) and never changed by a downgrade.
+- **Sessions.** One `auth_session_families` row per device sign-in; one `auth_refresh_tokens` row
+  per refresh generation. Only SHA-256 hashes of tokens and idempotency keys are stored. Every
+  state change locks the family row (`SELECT … FOR UPDATE`) first, so rotation, reuse
+  detection, logout and revoke-all are serialized per family.
+- **`forma_auth`** can change only `active` families (advance the generation, or revoke for
+  `reuse_detected`) and can set a token's `rotated_at` once. It cannot reactivate a family,
+  revoke for any other reason, or un-rotate a token.
+- **`forma_app`** can list its own families (no token data) and only move them from `active`
+  to `revoked` for `logout` / `revoke_all`. It cannot create sessions, read or change tokens,
+  or reactivate a family.
+- **Rate limits** are fixed-window counters shared by all API instances. Buckets are HMACs,
+  never raw IP addresses or Apple `sub` values.
+
+```sql
+-- migration: 0002_auth
+-- =========================================================
+-- 0002_auth — forma_auth role, sessions, refresh tokens, rate limits
+-- =========================================================
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'forma_auth') THEN
+    CREATE ROLE forma_auth NOLOGIN;
+  END IF;
+END $$;
+
+GRANT USAGE ON SCHEMA public TO forma_auth;
+
+CREATE TABLE auth_session_families (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id             uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  install_id          uuid NOT NULL,                 -- device binding: refresh must present the same id
+  status              text NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
+  current_generation  integer NOT NULL DEFAULT 0 CHECK (current_generation >= 0),
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  revoked_at          timestamptz,
+  revoked_reason      text CHECK (revoked_reason IN ('logout','reuse_detected','revoke_all','account_deleted')),
+  UNIQUE (id, user_id),
+  CHECK ((status = 'revoked') = (revoked_at IS NOT NULL)),
+  CHECK ((status = 'revoked') = (revoked_reason IS NOT NULL))
+);
+CREATE INDEX auth_families_user ON auth_session_families (user_id);
+
+CREATE TABLE auth_refresh_tokens (
+  id                    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  family_id             uuid NOT NULL,
+  user_id               uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  generation            integer NOT NULL CHECK (generation >= 0),
+  token_hash            bytea NOT NULL UNIQUE CHECK (length(token_hash) = 32),
+  idempotency_key_hash  bytea NOT NULL CHECK (length(idempotency_key_hash) = 32),
+  issued_at             timestamptz NOT NULL DEFAULT now(),
+  expires_at            timestamptz NOT NULL,
+  rotated_at            timestamptz,
+  FOREIGN KEY (family_id, user_id) REFERENCES auth_session_families (id, user_id) ON DELETE CASCADE,
+  UNIQUE (family_id, generation),
+  CHECK (expires_at > issued_at),
+  CHECK (rotated_at IS NULL OR rotated_at >= issued_at)
+);
+
+CREATE TABLE auth_rate_limits (
+  bucket        bytea NOT NULL CHECK (length(bucket) = 32),   -- HMAC of scope + key; never raw IP/sub
+  window_start  timestamptz NOT NULL,
+  hits          integer NOT NULL CHECK (hits >= 1),
+  PRIMARY KEY (bucket, window_start)
+);
+
+ALTER TABLE auth_session_families ENABLE ROW LEVEL SECURITY;
+ALTER TABLE auth_session_families FORCE ROW LEVEL SECURITY;
+ALTER TABLE auth_refresh_tokens ENABLE ROW LEVEL SECURITY;
+ALTER TABLE auth_refresh_tokens FORCE ROW LEVEL SECURITY;
+ALTER TABLE auth_rate_limits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE auth_rate_limits FORCE ROW LEVEL SECURITY;
+
+-- forma_auth: pre-auth lookups and token state (D-010)
+CREATE POLICY auth_families_auth_select ON auth_session_families FOR SELECT TO forma_auth USING (true);
+CREATE POLICY auth_families_auth_insert ON auth_session_families FOR INSERT TO forma_auth
+  WITH CHECK (status = 'active' AND current_generation = 0);
+-- Only active families can change (never reactivated); forma_auth revokes only for reuse.
+CREATE POLICY auth_families_auth_update ON auth_session_families FOR UPDATE TO forma_auth
+  USING (status = 'active')
+  WITH CHECK (status = 'active' OR revoked_reason = 'reuse_detected');
+GRANT SELECT, INSERT ON auth_session_families TO forma_auth;
+GRANT UPDATE (status, current_generation, revoked_at, revoked_reason) ON auth_session_families TO forma_auth;
+
+CREATE POLICY auth_tokens_auth_select ON auth_refresh_tokens FOR SELECT TO forma_auth USING (true);
+CREATE POLICY auth_tokens_auth_insert ON auth_refresh_tokens FOR INSERT TO forma_auth
+  WITH CHECK (rotated_at IS NULL);
+-- rotated_at is set once and never cleared.
+CREATE POLICY auth_tokens_auth_update ON auth_refresh_tokens FOR UPDATE TO forma_auth
+  USING (rotated_at IS NULL) WITH CHECK (rotated_at IS NOT NULL);
+GRANT SELECT, INSERT ON auth_refresh_tokens TO forma_auth;
+GRANT UPDATE (rotated_at) ON auth_refresh_tokens TO forma_auth;
+
+CREATE POLICY auth_rate_limits_auth ON auth_rate_limits TO forma_auth USING (true) WITH CHECK (true);
+GRANT SELECT, INSERT, UPDATE, DELETE ON auth_rate_limits TO forma_auth;
+
+CREATE POLICY users_auth_select ON users FOR SELECT TO forma_auth USING (true);
+CREATE POLICY users_auth_insert ON users FOR INSERT TO forma_auth
+  WITH CHECK (status = 'active' AND deleted_at IS NULL);
+GRANT SELECT (id, apple_sub, status) ON users TO forma_auth;
+GRANT INSERT (apple_sub, adult_declared_at, locale, timezone, country_code) ON users TO forma_auth;
+
+GRANT INSERT ON audit_events TO forma_auth;
+
+-- forma_app: list own sessions (no token data) and revoke them; nothing else (D-010)
+CREATE POLICY auth_families_owner_select ON auth_session_families FOR SELECT TO forma_app
+  USING (user_id = app_current_user_id());
+CREATE POLICY auth_families_owner_revoke ON auth_session_families FOR UPDATE TO forma_app
+  USING (user_id = app_current_user_id() AND status = 'active')
+  WITH CHECK (user_id = app_current_user_id() AND status = 'revoked'
+              AND revoked_reason IN ('logout','revoke_all'));
+GRANT SELECT (id, install_id, status, created_at, revoked_at, revoked_reason) ON auth_session_families TO forma_app;
+GRANT UPDATE (status, revoked_at, revoked_reason) ON auth_session_families TO forma_app;
+```
