@@ -28,6 +28,7 @@ The Swift folders contain only Git placeholders.
 | `make schema-sql` | Regenerate `backend/migrations/sql/<revision>.sql` from DATABASE_SCHEMA.md. |
 | `make db-migrate` | `alembic upgrade head` as the database owner (migration URL). |
 | `make db-roles` | Create or update the API login role `forma_api` (idempotent); run after `db-migrate`. |
+| `make db-notices` | Publish consent notice versions as the owner (idempotent; a published version is immutable, drafts only in local/test/ci; elsewhere older drafts are skipped); run after `db-migrate`. |
 | `make db-test-migrations` | Schema drift check, then migration, downgrade, privilege, schema behaviour and auth API tests on a throwaway DB. |
 | `make eval-smoke` | Fail: agent scenario runner is not implemented. |
 | `make ios-test` | Fail: Xcode workspace and simulator test scheme are not implemented. |
@@ -88,8 +89,9 @@ for Ubuntu. Then, in the WSL checkout:
 ```sh
 cp .env.example .env     # optional; defaults match docker-compose.yml
 make db-up               # pgvector/pgvector:pg17, pinned by digest, on 127.0.0.1:5432
-make db-migrate          # apply migrations 0001_initial and 0002_auth
+make db-migrate          # apply migrations 0001_initial to 0004_consent
 make db-roles            # create/update the forma_api login role
+make db-notices          # publish consent notice versions
 make db-test-migrations  # drift check + migration, privilege and behaviour tests
 make backend-run         # http://127.0.0.1:8000/health/ready
 ```
@@ -159,6 +161,51 @@ The endpoints are `POST /v1/auth/apple`, `/v1/auth/refresh`, `/v1/auth/logout` a
 - **Test coverage.** The API, race and rate-limit tests run in `make db-test-migrations`
   against a throwaway database, as `forma_api`. The race tests hold the session row lock
   from a third connection so each interleaving is exercised deterministically.
+
+## Consent notices
+
+Notice texts live in `backend/app/consent/notices/<purpose>/<version>.<locale>.md`. They are
+listed in `notices/registry.json`, oldest first. Each entry records:
+
+- `status`: `draft` or `approved`;
+- `material`: whether users must consent again;
+- the SHA-256 of each locale's text (UTF-8, LF line endings).
+
+A pinned text can't change: `load_notices` refuses a mismatch. To change a text, add a new
+version (`YYYY-MM-DD.N`).
+
+**What is live is what is published, not what an instance ships.** `make db-notices`
+publishes registry versions into `consent_notice_versions`, as the owner:
+
+- Published rows are immutable. Publishing a version again with different flags or hashes
+  fails, and so does an UPDATE or DELETE.
+- Drafts are published only in `local`, `test` and `ci`.
+- Every API instance reads current versions and re-consent from that table. Its own files
+  only supply the text, and only when the text matches the published hash. Otherwise the
+  notice endpoint returns 503 `notice-unavailable`; it never shows other text.
+
+**Deploy order for a new notice:**
+
+1. Ship code that contains the new text.
+2. Run `make db-notices`.
+
+Publishing makes the version current everywhere at once. Outside `local`, `test` and `ci`,
+`make db-notices` refuses while any purpose's current version is a draft, and skips older
+drafts (they were never live there; the approved successor replaces them). The app likewise
+refuses to start while any of its current notices is a draft. After `make
+db-migrate` on a fresh local database, run `make db-notices`. Until you do, consent changes
+answer 503 `notice-unpublished`. A published draft can't be edited, so to change a draft
+locally, reset the database or add a new version.
+
+**Consent changes** (`POST /v1/consents`) need a UUID `Idempotency-Key`. The reply is stored
+with the change. A retry within 48 hours replays that reply; it doesn't apply the decision
+again. A key reused with a different body, or after 48 hours, gets a 422.
+
+**Features** check consent with `require_consent(conn, user_id, *purposes)`. Call it inside
+the same user transaction as the protected write. It holds the user's consent lock, shared,
+until commit, so a withdrawal waits for that write, and later writes see the withdrawal.
+External side effects (a push, a call, data sent to a provider) can't be rolled back. Check
+consent in a short transaction right before each dispatch, and never cache the result.
 
 ## Audit events
 
@@ -236,6 +283,7 @@ make help
 make db-up
 make db-migrate
 make db-roles
+make db-notices
 make db-test-migrations
 git status --short  # Must remain empty after the checks.
 ```

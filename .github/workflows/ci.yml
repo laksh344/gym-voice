@@ -57,6 +57,8 @@ jobs:
         run: make db-migrate
       - name: Provision API login role
         run: make db-roles
+      - name: Publish consent notices
+        run: make db-notices
       - name: Migration, constraint and RLS tests
         run: make db-test-migrations
       - name: Dependency licences and asset import gate

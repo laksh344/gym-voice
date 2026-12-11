@@ -35,6 +35,7 @@ Input (text | Coach Call turn | Gym Mode segment | scheduled trigger | event)
 | T3 | User-only | delete account, export data to third party, change consent, subscribe/cancel | Agent can only open the right screen |
 
 Rules:
+- Consent (D-013): no tool writes consent. The agent may only open the consent screen; changes come from the user through `POST /v1/consents` with source `onboarding`, `settings` or `in_context` (`voice` is refused until spoken consent is designed). Features check consent with `app.consent.service.require_consent(conn, user_id, *purposes)`, an exact-match code path. They call it inside the transaction that does the protected write, which holds the user's consent lock shared until commit. Tools with external side effects (calls, notifications, provider calls) re-check consent immediately before each dispatch and never cache the result.
 - Tier is fixed per tool in code (`ToolSpec.tier`), never by prompt. Some tools escalate dynamically (e.g., `adapt_workout` is T1 for a same-day swap, T2 for a multi-week change) via code-level predicates.
 - Approvals bind to an immutable `action_approvals` row containing the exact proposed payload hash; changed payload → new approval.
 - Voice approvals require an affirmative utterance after the proposal is fully stated; barge-in during the proposal invalidates it.

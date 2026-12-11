@@ -1155,6 +1155,7 @@ Every entity in the original master context is covered or explicitly scheduled �
 | voice audio | never stored by default (`audio_retained = false`) | — |
 | usage_ledger | 24 months | monthly |
 | audit_events | 24 months, pseudonymous | monthly partition drop |
+| idempotency_records | 30 days (replay window 48 h) | daily sweep (M6 scheduler) |
 | auth_refresh_tokens | delete 7 days after `expires_at` | daily |
 | auth_session_families | delete 90 days after `revoked_at` (tokens cascade) | daily |
 | auth_rate_limits | delete windows older than the longest limit window | on write + hourly |
@@ -1337,4 +1338,114 @@ ALTER TABLE audit_events
   ADD CONSTRAINT audit_events_entity_id_format
     CHECK (entity_id IS NULL
            OR entity_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') NOT VALID;
+```
+
+## 15. Migration 0004_consent — consent history the app cannot rewrite
+
+Implements D-013 (MASTER_CONTEXT §9) and FR-PRV-001/003. 0001's generic owner policy let
+`forma_app` update and delete consent records, so consent history could be rewritten.
+
+- **Supersede chain.** A purpose's current decision is its open row (`withdrawn_at IS NULL`,
+  at most one per purpose by `consent_one_open_per_purpose`). `granted_at` is when that
+  decision was made (yes or no) and `withdrawn_at` is when a later decision superseded it.
+  No row means never asked, which counts as not granted; every purpose defaults to off.
+  Both come from one database timestamp taken after the user's consent lock is held. If the
+  database clock has stepped back behind the open row's decision, the change takes effect at
+  that decision's time instead: the close never predates its row, and the replacement row's
+  `granted_at` always equals the closed row's `withdrawn_at`, so each purpose's history stays
+  one ordered chain. Each change's audit event (`consent.*`) is stamped with the same time
+  (`occurred_at`), so the audit trail orders decisions the same way.
+- **`forma_app`** may read its own rows, insert open rows for its own user, and close an open
+  row by setting `withdrawn_at`, once. It cannot delete rows, change any other column, or
+  reopen a closed row. Account deletion still removes rows through the `users` foreign key.
+- **Published notices are the authority.** `consent_notice_versions` lists every notice
+  version that is live, with its `material` flag and the SHA-256 of each locale's text. It
+  is written only by the owner (`make db-notices`, a deploy step) and is immutable: a
+  trigger refuses UPDATE and DELETE, so a published version's text can never change. Every
+  API instance reads it in the consent transaction, so instances running different code
+  agree on the current version and on who must consent again. `notice_version` on a consent
+  record names a published version; grants must name the current one.
+- **Idempotency.** `idempotency_records` stores, per user and `Idempotency-Key`, the request
+  fingerprint and the response, written in the same transaction as the consent change. A
+  retry within 48 h gets the stored response; the same key with a different body, or after
+  48 h, is refused, so a delayed retry can never re-apply an old decision. Rows are kept
+  30 days (M6 sweep, §12), deleted with the account, and not exported (a retry cache, not
+  user content).
+- **Locks.** A consent change takes the user's consent advisory lock exclusively; the
+  feature check `require_consent` takes it shared and holds it to commit, so a withdrawal
+  waits for protected writes in flight and later protected writes see the withdrawal.
+  Changes also lock the user row and the calling session `FOR SHARE`, so suspension,
+  logout or revocation either lands first (the change is refused) or waits for it.
+- **Dependencies** (`transcript_retention → voice_processing`, `call_recording → voip_calls`,
+  `physique_photos → cloud_image_processing`) are enforced in `app/consent`: a new grant
+  needs its parent's *effective* consent, and withdrawing a parent withdraws its
+  dependents in the same transaction.
+- **Existing rows.** The new CHECKs are `NOT VALID` and the version format applies only to
+  open rows, so consent evidence written before 0004 (e.g. a `v1` notice) is kept as it is
+  and can still be closed. A grant on an unpublished version never counts as consent. A
+  closed row with no open successor is a withdrawal stored the pre-0004 way: it is listed as
+  withdrawn (`granted` false, decided at its `withdrawn_at`, source and notice unknown), never
+  as never-asked, and it grants nothing. A later decision starts no earlier than that close.
+
+```sql
+-- migration: 0004_consent
+-- =========================================================
+-- 0004_consent — consent records: append and close only; published notices; idempotency
+-- =========================================================
+DROP POLICY consent_records_owner ON consent_records;
+CREATE POLICY consent_owner_select ON consent_records FOR SELECT TO forma_app
+  USING (user_id = app_current_user_id());
+CREATE POLICY consent_owner_insert ON consent_records FOR INSERT TO forma_app
+  WITH CHECK (user_id = app_current_user_id() AND withdrawn_at IS NULL);
+CREATE POLICY consent_owner_close ON consent_records FOR UPDATE TO forma_app
+  USING (user_id = app_current_user_id() AND withdrawn_at IS NULL)
+  WITH CHECK (user_id = app_current_user_id() AND withdrawn_at IS NOT NULL);
+REVOKE UPDATE, DELETE ON consent_records FROM forma_app;
+GRANT UPDATE (withdrawn_at) ON consent_records TO forma_app;
+
+-- NOT VALID: new and changed rows only; rows from before 0004 are kept as recorded.
+ALTER TABLE consent_records
+  ADD CONSTRAINT consent_records_closed_after_decided
+    CHECK (withdrawn_at IS NULL OR withdrawn_at >= granted_at) NOT VALID,
+  ADD CONSTRAINT consent_records_notice_version_format
+    CHECK (withdrawn_at IS NOT NULL
+           OR notice_version ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]{1,4}$') NOT VALID;
+
+-- Published consent notices: owner-written, immutable, read by the API.
+CREATE TABLE consent_notice_versions (
+  purpose       text NOT NULL CHECK (purpose IN ('memory','health_data','voice_processing','transcript_retention',
+                  'cloud_image_processing','physique_photos','notifications','alarms','voip_calls','call_recording',
+                  'healthkit','calendar','model_improvement','ai_provider_sharing')),
+  version       text NOT NULL CHECK (version ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]{1,4}$'),
+  status        text NOT NULL CHECK (status IN ('draft','approved')),
+  material      boolean NOT NULL,
+  text_sha256   jsonb NOT NULL CHECK (jsonb_typeof(text_sha256) = 'object' AND text_sha256 ? 'en'),
+  published_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (purpose, version)
+);
+CREATE OR REPLACE FUNCTION consent_notice_versions_immutable() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'published consent notices are immutable; publish a new version'; END $$;
+CREATE TRIGGER consent_notice_versions_immutable BEFORE UPDATE OR DELETE ON consent_notice_versions
+  FOR EACH ROW EXECUTE FUNCTION consent_notice_versions_immutable();
+GRANT SELECT ON consent_notice_versions TO forma_app;
+
+-- Idempotent replies for user writes (TRD §4.3), stored with the change they describe.
+CREATE TABLE idempotency_records (
+  user_id          uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  idempotency_key  uuid NOT NULL,
+  operation        text NOT NULL CHECK (operation IN ('consent.change')),
+  request_sha256   bytea NOT NULL CHECK (length(request_sha256) = 32),
+  response_status  smallint NOT NULL CHECK (response_status BETWEEN 200 AND 599),
+  response_body    jsonb NOT NULL,
+  created_at       timestamptz NOT NULL,
+  PRIMARY KEY (user_id, idempotency_key)
+);
+ALTER TABLE idempotency_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE idempotency_records FORCE ROW LEVEL SECURITY;
+CREATE POLICY idempotency_owner_select ON idempotency_records FOR SELECT TO forma_app
+  USING (user_id = app_current_user_id());
+CREATE POLICY idempotency_owner_insert ON idempotency_records FOR INSERT TO forma_app
+  WITH CHECK (user_id = app_current_user_id());
+GRANT SELECT, INSERT ON idempotency_records TO forma_app;
 ```

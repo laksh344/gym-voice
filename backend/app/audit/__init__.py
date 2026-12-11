@@ -7,6 +7,7 @@ also scopes inserts per role and checks the same shapes.
 """
 
 import json
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import text
@@ -40,8 +41,13 @@ async def record(
     user_id: UUID,
     actor_type: ActorType,
     entity_id: UUID | None = None,
+    occurred_at: datetime | None = None,
 ) -> None:
-    """Insert one event in the caller's transaction (and therefore its role)."""
+    """Insert one event in the caller's transaction (and therefore its role).
+
+    ``occurred_at`` defaults to the transaction's start (``now()``). Pass the time the
+    recorded change took effect when the caller computed one, so audit order matches it.
+    """
     cls = type(event)
     if REGISTRY.get(cls.action) is not cls:
         raise AuditEventError(f"{cls.__name__} is not a registered audit event")
@@ -56,9 +62,10 @@ async def record(
     await conn.execute(
         text(
             "INSERT INTO audit_events"
-            " (user_id, actor_type, actor_id, action, entity_type, entity_id, metadata)"
+            " (user_id, actor_type, actor_id, action, entity_type, entity_id, metadata,"
+            " occurred_at)"
             " VALUES (:user_id, :actor_type, :actor_id, :action, :entity_type, :entity_id,"
-            " CAST(:metadata AS jsonb))"
+            " CAST(:metadata AS jsonb), COALESCE(CAST(:occurred_at AS timestamptz), now()))"
         ),
         {
             "user_id": user_id,
@@ -70,5 +77,6 @@ async def record(
             "metadata": json.dumps(
                 event.model_dump(mode="json", exclude_none=True), separators=(",", ":")
             ),
+            "occurred_at": occurred_at,
         },
     )

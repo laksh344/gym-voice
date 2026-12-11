@@ -7,7 +7,7 @@ ALEMBIC = $(RUN) alembic -c backend/alembic.ini
 # Database settings are deliberately not set here. docker compose and the Python
 # processes both read FORMA_DB_* from .env (shell values win), so they always agree.
 
-.PHONY: help backend-setup backend-run backend-test backend-typecheck lint lint-python lint-swift format hooks-install hooks-check licence-check schema-sql db-up db-down db-reset db-migrate db-roles db-test-migrations eval-smoke ios-test
+.PHONY: help backend-setup backend-run backend-test backend-typecheck lint lint-python lint-swift format hooks-install hooks-check licence-check schema-sql db-up db-down db-reset db-migrate db-roles db-notices db-test-migrations eval-smoke ios-test
 
 help: ## List every public target.
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z][a-z-]*:.*## / { printf "%-22s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -64,6 +64,9 @@ db-migrate: ## Apply Alembic migrations as the owner account (FORMA_DB_USER).
 
 db-roles: ## Provision the API login role (forma_api, NOINHERIT); run after db-migrate.
 	$(RUN) python scripts/provision_roles.py
+
+db-notices: ## Publish consent notice versions (owner; immutable once published); run after db-migrate.
+	$(RUN) python -m app.consent.publish
 
 db-test-migrations: ## Schema drift check, then migration, RLS, privilege and auth API tests on a throwaway DB.
 	$(RUN) python scripts/extract_schema_sql.py --check

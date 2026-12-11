@@ -75,12 +75,27 @@ class ProblemError(Exception):
         slug: str,
         detail: str | None = None,
         headers: Mapping[str, str] | None = None,
+        extensions: Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__(slug)
         self.status = status
         self.slug = slug
         self.detail = detail
         self.headers = headers
+        self.extensions = dict(extensions or {})
+
+
+def problem_body(status: int, slug: str | None = None, detail: str | None = None) -> dict[str, Any]:
+    """The request-independent part of a problem document (type, title, status, detail)."""
+    slug = slug or _STATUS_SLUGS.get(status, "error")
+    body: dict[str, Any] = {
+        "type": _TYPE_PREFIX + slug,
+        "title": HTTPStatus(status).phrase,
+        "status": status,
+    }
+    if detail:
+        body["detail"] = detail
+    return body
 
 
 def problem_response(
@@ -91,14 +106,7 @@ def problem_response(
     headers: Mapping[str, str] | None = None,
     **extensions: Any,
 ) -> JSONResponse:
-    slug = slug or _STATUS_SLUGS.get(status, "error")
-    body: dict[str, Any] = {
-        "type": _TYPE_PREFIX + slug,
-        "title": HTTPStatus(status).phrase,
-        "status": status,
-    }
-    if detail:
-        body["detail"] = detail
+    body = problem_body(status, slug, detail)
     if request is not None:
         body["instance"] = request.url.path
         request_id = getattr(request.state, "request_id", None)
@@ -112,7 +120,9 @@ def problem_response(
 
 async def _problem_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ProblemError)
-    return problem_response(exc.status, exc.slug, exc.detail, request, exc.headers)
+    return problem_response(
+        exc.status, exc.slug, exc.detail, request, exc.headers, **exc.extensions
+    )
 
 
 async def _http_error(request: Request, exc: Exception) -> JSONResponse:
