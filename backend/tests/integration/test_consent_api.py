@@ -9,6 +9,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from typing import Any
 
 import asyncpg
@@ -21,6 +22,7 @@ from app.consent.notices import (
     NoticeRegistry,
     NoticeVersion,
     load_notices,
+    require_servable,
     text_sha256,
 )
 from app.consent.purposes import PURPOSES
@@ -54,6 +56,18 @@ def bumped(purpose: str, *, material: bool, status: str = "approved") -> NoticeR
     versions = dict(base.versions)
     versions[key] = (*versions[key], entry)
     return NoticeRegistry(versions=versions, texts={**base.texts, (key, V2, "en"): text})
+
+
+def approved_rollout() -> NoticeRegistry:
+    """The shipped drafts kept as history, each followed by an approved current version."""
+    base = load_notices()
+    text = f"# Synthetic approved notice {V2}\n"
+    entry = NoticeVersion.model_validate(
+        {"version": V2, "status": "approved", "material": True, "sha256": {"en": text_sha256(text)}}
+    )
+    versions = {p: (*entries, entry) for p, entries in base.versions.items()}
+    texts = {**base.texts, **{(p, V2, "en"): text for p in base.versions}}
+    return NoticeRegistry(versions=versions, texts=texts)
 
 
 class Client:
@@ -159,8 +173,8 @@ def idempotency_rows(dsn: str, user_id: uuid.UUID) -> list[tuple[uuid.UUID, int]
 def consent_audit(dsn: str, user_id: uuid.UUID) -> list[asyncpg.Record]:
     return query(
         dsn,
-        "SELECT action, actor_type, actor_id, entity_type, entity_id, metadata::text AS metadata"
-        " FROM audit_events WHERE user_id = $1 AND action LIKE 'consent.%' ORDER BY id",
+        "SELECT action, actor_type, actor_id, entity_type, entity_id, metadata::text AS metadata,"
+        " occurred_at FROM audit_events WHERE user_id = $1 AND action LIKE 'consent.%' ORDER BY id",
         user_id,
     )
 
@@ -213,6 +227,7 @@ def test_grant_retry_and_withdraw_are_recorded_and_audited(
     events = consent_audit(consent_dsn, client.user_id)
     assert [e["action"] for e in events] == ["consent.granted", "consent.withdrawn"]
     assert [e["entity_id"] for e in events] == [str(first["id"]), str(second["id"])]
+    assert [e["occurred_at"] for e in events] == [first["granted_at"], second["granted_at"]]
     for event in events:
         assert event["actor_type"] == "user" and event["actor_id"] == str(client.user_id)
         assert event["entity_type"] == "consent_record"
@@ -253,8 +268,41 @@ def test_a_clock_step_back_keeps_each_history_ordered(
     assert first["granted_at"] == future and first["withdrawn_at"] == future
     assert second["granted_at"] == future and second["withdrawn_at"] == third["granted_at"]
     assert third["granted_at"] >= future and third["withdrawn_at"] is None
+    # The audit trail carries the same times, so it orders the same way.
+    assert [e["occurred_at"] for e in events] == [second["granted_at"], third["granted_at"]]
     state = client.states()["memory"]
     assert state["granted"] is True and not state["reconsent_required"]
+
+
+@pytest.mark.parametrize(
+    "closed", ["1 day ago", "in 1 hour"], ids=["closed earlier", "clock stepped back"]
+)
+def test_a_legacy_withdrawal_is_listed_as_withdrawn(
+    http: TestClient, sign_in: Callable[..., Client], consent_dsn: str, closed: str
+) -> None:
+    """A closed row with no successor (how a withdrawal was stored before 0004)."""
+    client = sign_in(http)
+    offset = "- interval '1 day'" if closed == "1 day ago" else "+ interval '1 hour'"
+    closed_at = query(
+        consent_dsn,
+        "INSERT INTO consent_records (user_id, purpose, granted, notice_version, source,"
+        " granted_at, withdrawn_at) VALUES ($1, 'calendar', true, 'v1', 'voice',"
+        f" now() - interval '2 days', now() {offset}) RETURNING withdrawn_at",
+        client.user_id,
+    )[0]["withdrawn_at"]
+
+    state = client.states()["calendar"]
+    assert state["granted"] is False and not state["reconsent_required"]
+    assert datetime.fromisoformat(state["decided_at"]) == closed_at
+    assert state["source"] is None and state["notice_version"] is None
+
+    # Withdrawing again changes nothing; granting starts a new decision after the close.
+    assert client.decide(("calendar", False, None)).status_code == 200
+    assert len(records(consent_dsn, client.user_id)) == 1
+    assert client.decide(("calendar", True, V1)).status_code == 200
+    legacy, granted = records(consent_dsn, client.user_id)
+    assert legacy["withdrawn_at"] == closed_at and granted["granted_at"] >= closed_at
+    assert client.states()["calendar"]["granted"] is True
 
 
 def test_first_refusal_is_a_decline(
@@ -593,9 +641,35 @@ def test_drafts_are_published_only_in_development(
     fresh_consent_dsn: str, publish_notices_to: Callable[..., Any]
 ) -> None:
     draft = bumped("memory", material=False, status="draft")
+    count = "SELECT count(*) AS n FROM consent_notice_versions"
+    before = query(fresh_consent_dsn, count)[0]["n"]
     with pytest.raises(NoticeError, match="draft"):
         publish_notices_to(fresh_consent_dsn, draft, "production")
+    assert query(fresh_consent_dsn, count)[0]["n"] == before  # nothing published
     assert publish_notices_to(fresh_consent_dsn, draft, "local") == [("memory", V2)]
+
+
+def test_historical_drafts_do_not_block_an_approved_rollout(
+    build_app: Callable[..., Any],
+    sign_in: Callable[..., Client],
+    unpublished_consent_dsn: str,
+    publish_notices_to: Callable[..., Any],
+) -> None:
+    """Draft V1 kept in the files, approved V2 current: a new production database."""
+    rollout = approved_rollout()
+    require_servable(rollout, "production")  # the startup gate passes
+    published = publish_notices_to(unpublished_consent_dsn, rollout, "production")
+    assert published == [(purpose, V2) for purpose in rollout.versions]
+    live = query(unpublished_consent_dsn, "SELECT version, status FROM consent_notice_versions")
+    assert len(live) == len(PURPOSES)
+    assert {(r["version"], r["status"]) for r in live} == {(V2, "approved")}  # drafts skipped
+    assert publish_notices_to(unpublished_consent_dsn, rollout, "production") == []
+
+    with TestClient(build_app(unpublished_consent_dsn, rollout)) as http:
+        client = sign_in(http)
+        assert client.states()["memory"]["current_notice_version"] == V2
+        assert client.decide(("memory", True, V1)).status_code == 409  # never published here
+        assert client.decide(("memory", True, V2)).status_code == 200
 
 
 def test_dependent_needs_a_parent_that_still_counts(

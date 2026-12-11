@@ -28,7 +28,7 @@ The Swift folders contain only Git placeholders.
 | `make schema-sql` | Regenerate `backend/migrations/sql/<revision>.sql` from DATABASE_SCHEMA.md. |
 | `make db-migrate` | `alembic upgrade head` as the database owner (migration URL). |
 | `make db-roles` | Create or update the API login role `forma_api` (idempotent); run after `db-migrate`. |
-| `make db-notices` | Publish consent notice versions as the owner (idempotent; a published version is immutable, drafts only in local/test/ci); run after `db-migrate`. |
+| `make db-notices` | Publish consent notice versions as the owner (idempotent; a published version is immutable, drafts only in local/test/ci; elsewhere older drafts are skipped); run after `db-migrate`. |
 | `make db-test-migrations` | Schema drift check, then migration, downgrade, privilege, schema behaviour and auth API tests on a throwaway DB. |
 | `make eval-smoke` | Fail: agent scenario runner is not implemented. |
 | `make ios-test` | Fail: Xcode workspace and simulator test scheme are not implemented. |
@@ -190,7 +190,9 @@ publishes registry versions into `consent_notice_versions`, as the owner:
 2. Run `make db-notices`.
 
 Publishing makes the version current everywhere at once. Outside `local`, `test` and `ci`,
-the app also refuses to start while any of its current notices is a draft. After `make
+`make db-notices` refuses while any purpose's current version is a draft, and skips older
+drafts (they were never live there; the approved successor replaces them). The app likewise
+refuses to start while any of its current notices is a draft. After `make
 db-migrate` on a fresh local database, run `make db-notices`. Until you do, consent changes
 answer 503 `notice-unpublished`. A published draft can't be edited, so to change a draft
 locally, reset the database or add a new version.

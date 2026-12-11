@@ -1353,7 +1353,8 @@ Implements D-013 (MASTER_CONTEXT §9) and FR-PRV-001/003. 0001's generic owner p
   database clock has stepped back behind the open row's decision, the change takes effect at
   that decision's time instead: the close never predates its row, and the replacement row's
   `granted_at` always equals the closed row's `withdrawn_at`, so each purpose's history stays
-  one ordered chain.
+  one ordered chain. Each change's audit event (`consent.*`) is stamped with the same time
+  (`occurred_at`), so the audit trail orders decisions the same way.
 - **`forma_app`** may read its own rows, insert open rows for its own user, and close an open
   row by setting `withdrawn_at`, once. It cannot delete rows, change any other column, or
   reopen a closed row. Account deletion still removes rows through the `users` foreign key.
@@ -1381,7 +1382,10 @@ Implements D-013 (MASTER_CONTEXT §9) and FR-PRV-001/003. 0001's generic owner p
   dependents in the same transaction.
 - **Existing rows.** The new CHECKs are `NOT VALID` and the version format applies only to
   open rows, so consent evidence written before 0004 (e.g. a `v1` notice) is kept as it is
-  and can still be closed. A grant on an unpublished version never counts as consent.
+  and can still be closed. A grant on an unpublished version never counts as consent. A
+  closed row with no open successor is a withdrawal stored the pre-0004 way: it is listed as
+  withdrawn (`granted` false, decided at its `withdrawn_at`, source and notice unknown), never
+  as never-asked, and it grants nothing. A later decision starts no earlier than that close.
 
 ```sql
 -- migration: 0004_consent

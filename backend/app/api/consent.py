@@ -41,11 +41,15 @@ class ConsentItem(BaseModel):
     group: Group
     depends_on: Purpose | None
     granted: bool | None = Field(description="null: never asked (not granted)")
-    notice_version: str | None
+    notice_version: str | None = Field(
+        description="null when never asked, or for a withdrawal recorded before 0004 (not stored)"
+    )
     current_notice_version: str | None = Field(description="null: no notice published yet")
     reconsent_required: bool
     decided_at: datetime | None
-    source: str | None
+    source: str | None = Field(
+        description="null when never asked, or for a withdrawal recorded before 0004 (not stored)"
+    )
 
 
 class ConsentList(BaseModel):

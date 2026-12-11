@@ -460,7 +460,8 @@ def test_0004_upgrade_keeps_existing_consent_evidence(
     publish_notices_to(dsn)
 
     api = as_api_login(dsn).replace("postgresql://", "postgresql+asyncpg://", 1)
-    asyncio.run(_legacy_consent_is_superseded(api, user, family))
+    closed_at = next(r[-1] for r in before if r[1] == "calendar")
+    asyncio.run(_legacy_consent_is_superseded(api, user, family, closed_at))
 
     history = asyncio.run(
         _fetch(
@@ -478,7 +479,9 @@ def test_0004_upgrade_keeps_existing_consent_evidence(
     assert len(asyncio.run(_fetch(dsn, sql))) == len(LEGACY_CONSENT) + 2
 
 
-async def _legacy_consent_is_superseded(url: str, user: Any, family: Any) -> None:
+async def _legacy_consent_is_superseded(
+    url: str, user: Any, family: Any, legacy_closed_at: Any
+) -> None:
     def render(outcome: service.Decided) -> tuple[int, dict[str, Any]]:
         return (200 if isinstance(outcome, service.Applied) else 422), {}
 
@@ -486,10 +489,15 @@ async def _legacy_consent_is_superseded(url: str, user: Any, family: Any) -> Non
     try:
         states = {s.purpose: s for s in await service.list_states(engine, user)}
         assert states["memory"].granted is True and states["memory"].reconsent_required
-        assert states["calendar"].granted is None
+        # A recorded withdrawal with no later decision: withdrawn, never "never asked".
+        calendar = states["calendar"]
+        assert calendar.granted is False and not calendar.reconsent_required
+        assert calendar.decided_at == legacy_closed_at
+        assert calendar.source is None and calendar.notice_version is None
         assert states["health_data"].granted is False
         async with user_transaction(engine, user) as conn:
             assert not await service.require_consent(conn, user, "memory")
+            assert not await service.require_consent(conn, user, "calendar")
 
         outcome = await service.apply_decisions(
             engine,
@@ -499,12 +507,15 @@ async def _legacy_consent_is_superseded(url: str, user: Any, family: Any) -> Non
             decisions=[
                 service.Decision("memory", True, "2026-12-11.1"),
                 service.Decision("health_data", True, "2026-12-11.1"),
+                service.Decision("calendar", False),  # already withdrawn: no new row
             ],
             idempotency=service.Idempotency(uuid4(), bytes(32), timedelta(hours=48)),
             render=render,
         )
         assert isinstance(outcome, service.Applied), outcome
+        assert {c.purpose for c in outcome.changes} == {"memory", "health_data"}
         async with user_transaction(engine, user) as conn:
             assert await service.require_consent(conn, user, "memory", "health_data")
+            assert not await service.require_consent(conn, user, "calendar")
     finally:
         await engine.dispose()

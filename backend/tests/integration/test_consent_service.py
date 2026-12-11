@@ -360,6 +360,17 @@ async def test_a_transaction_that_started_earlier_can_still_withdraw(
     # Stamped when it was actually decided (after the grant committed), not at this
     # transaction's start and not merely clamped up to the grant's time.
     assert withdrawal["granted_at"] > grant["granted_at"]
+    # The audit trail uses the same times, so it never shows the withdrawal first.
+    audit = await owner(
+        consent_dsn,
+        "SELECT action, occurred_at FROM audit_events"
+        " WHERE user_id = $1 AND action LIKE 'consent.%' ORDER BY id",
+        account.user_id,
+    )
+    assert [(e["action"], e["occurred_at"]) for e in audit] == [
+        ("consent.granted", grant["granted_at"]),
+        ("consent.withdrawn", withdrawal["granted_at"]),
+    ]
 
 
 # --------------------------------------------------------------- races

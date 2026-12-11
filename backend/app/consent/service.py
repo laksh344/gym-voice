@@ -2,7 +2,9 @@
 
 A purpose's current decision is its open row (``withdrawn_at IS NULL``); no row means it was
 never asked, which counts as not granted. A change closes the open row and inserts the new
-decision, so history is never edited or deleted.
+decision, so history is never edited or deleted. A closed row with no open successor is a
+withdrawal recorded before 0004: it is listed as withdrawn (``granted`` false) and never
+grants permission.
 
 One consent change is one transaction, in this order:
 
@@ -236,6 +238,32 @@ async def _open_rows(
     return {row["purpose"]: row for row in rows}
 
 
+async def _latest_rows(conn: AsyncConnection, user_id: UUID) -> dict[Purpose, RowMapping]:
+    """Each purpose's open row or, if it has none, its most recently closed row.
+
+    A closed row without an open successor is a withdrawal recorded before 0004 (closing a
+    row was how a withdrawal was stored). It is reported as withdrawn, never as never-asked,
+    and it never grants permission (``require_consent`` reads open rows only).
+    """
+    rows = (
+        (
+            await conn.execute(
+                text(
+                    "SELECT DISTINCT ON (purpose)"
+                    " purpose, granted, notice_version, source, granted_at, withdrawn_at"
+                    " FROM consent_records WHERE user_id = :uid"
+                    " ORDER BY purpose, withdrawn_at IS NULL DESC, withdrawn_at DESC,"
+                    " granted_at DESC"
+                ),
+                {"uid": user_id},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return {row["purpose"]: row for row in rows}
+
+
 def _states(catalog: NoticeCatalog, rows: dict[Purpose, RowMapping]) -> list[ConsentState]:
     states: list[ConsentState] = []
     for purpose in PURPOSES:
@@ -244,6 +272,14 @@ def _states(catalog: NoticeCatalog, rows: dict[Purpose, RowMapping]) -> list[Con
         row = rows.get(purpose)
         if row is None:
             states.append(ConsentState(purpose, None, None, current_version, None, None, False))
+            continue
+        if row["withdrawn_at"] is not None:
+            # A legacy withdrawal: when it happened is recorded; its source and notice aren't.
+            states.append(
+                ConsentState(
+                    purpose, False, None, current_version, row["withdrawn_at"], None, False
+                )
+            )
             continue
         granted = bool(row["granted"])
         states.append(
@@ -263,7 +299,7 @@ def _states(catalog: NoticeCatalog, rows: dict[Purpose, RowMapping]) -> list[Con
 
 async def list_states(engine: AsyncEngine, user_id: UUID) -> list[ConsentState]:
     async with user_transaction(engine, user_id) as conn:
-        return _states(await published_catalog(conn), await _open_rows(conn, user_id))
+        return _states(await published_catalog(conn), await _latest_rows(conn, user_id))
 
 
 async def _authorized(conn: AsyncConnection, user_id: UUID, session_id: UUID) -> bool:
@@ -339,7 +375,7 @@ async def apply_decisions_in(
         .first()
     )
     catalog = await published_catalog(conn)
-    rows = await _open_rows(conn, user_id)
+    rows = await _latest_rows(conn, user_id)
     now: datetime = (await conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
 
     if stored is not None:
@@ -353,14 +389,15 @@ async def apply_decisions_in(
         return Replayed(int(stored["response_status"]), _json_object(body))
 
     current: dict[Purpose, Current] = {
-        p: Current(bool(r["granted"]), str(r["notice_version"])) for p, r in rows.items()
+        p: Current(bool(r["granted"]) and r["withdrawn_at"] is None, str(r["notice_version"]))
+        for p, r in rows.items()
     }
     planned = plan_changes(catalog, current, decisions)
     outcome: Decided
     if isinstance(planned, list):
         for change in planned:
             await _write(conn, user_id, source, change, now)
-        outcome = Applied(_states(catalog, await _open_rows(conn, user_id)), planned)
+        outcome = Applied(_states(catalog, await _latest_rows(conn, user_id)), planned)
     else:
         outcome = planned
 
@@ -413,7 +450,20 @@ async def _write(
             {"uid": user_id, "purpose": change.purpose, "now": now},
         )
     ).scalar_one_or_none()
-    decided_at = closed_at if closed_at is not None else now
+    if closed_at is not None:
+        decided_at = closed_at
+    else:
+        # No open row; a legacy withdrawal may still be the latest entry in this history.
+        last: datetime | None = (
+            await conn.execute(
+                text(
+                    "SELECT max(GREATEST(granted_at, withdrawn_at)) FROM consent_records"
+                    " WHERE user_id = :uid AND purpose = :purpose"
+                ),
+                {"uid": user_id, "purpose": change.purpose},
+            )
+        ).scalar_one()
+        decided_at = now if last is None else max(now, last)
     record_id: UUID = (
         await conn.execute(
             text(
@@ -447,7 +497,14 @@ async def _write(
             source=source,
             cascaded_from=change.cascaded_from,
         )
-    await audit.record(conn, event, user_id=user_id, actor_type="user", entity_id=record_id)
+    await audit.record(
+        conn,
+        event,
+        user_id=user_id,
+        actor_type="user",
+        entity_id=record_id,
+        occurred_at=decided_at,
+    )
 
 
 async def require_consent(conn: AsyncConnection, user_id: UUID, *purposes: Purpose) -> bool:

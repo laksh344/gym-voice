@@ -2,7 +2,8 @@
 
 Runs as the owner. Inserts file versions that are not yet published; a version already
 published must match exactly (status, material flag and text hashes), because published
-versions are immutable. Drafts are published only in local/test/ci. Publishing a version
+versions are immutable. Drafts are published only in local/test/ci; elsewhere every current
+version must be approved and older drafts are skipped. Publishing a version
 makes it current for every API instance at once, whatever code each is running.
 
 Deploy order for a new notice: ship code containing the new version's text, then publish.
@@ -39,7 +40,18 @@ async def published_catalog(conn: AsyncConnection) -> NoticeCatalog:
 async def publish_notices(
     conn: AsyncConnection, registry: NoticeRegistry, env: str
 ) -> list[tuple[Purpose, str]]:
-    """Insert unpublished file versions; return what was published."""
+    """Insert unpublished file versions; return what was published.
+
+    Outside local/test/ci every purpose's current version must be approved, and older drafts
+    are skipped: they were never live there, and an approved successor replaces them.
+    """
+    drafts_allowed = env in DRAFTS_ALLOWED_IN
+    current_drafts = registry.drafts()
+    if current_drafts and not drafts_allowed:
+        raise NoticeError(
+            f"current consent notices are drafts for: {', '.join(current_drafts)};"
+            f" refusing to publish in {env}"
+        )
     live = await published_catalog(conn)
     published: list[tuple[Purpose, str]] = []
     for purpose, entries in registry.versions.items():
@@ -52,8 +64,8 @@ async def publish_notices(
                         " text or flags; published versions are immutable, add a new version"
                     )
                 continue
-            if entry.status == "draft" and env not in DRAFTS_ALLOWED_IN:
-                raise NoticeError(f"{purpose} {entry.version} is a draft; refusing in {env}")
+            if entry.status == "draft" and not drafts_allowed:
+                continue  # a historical draft (the current version is approved, checked above)
             await conn.execute(
                 text(
                     "INSERT INTO consent_notice_versions"
