@@ -146,12 +146,18 @@ def consent_dsn(migrated_dsn: str) -> str:
 
 
 @pytest.fixture
-def fresh_consent_dsn(make_database: Callable[[], str]) -> str:
-    """A database of its own, for tests that publish synthetic notice versions."""
+def unpublished_consent_dsn(make_database: Callable[[], str]) -> str:
+    """A migrated database of its own where no consent notice is published yet."""
     dsn = make_database()
     command.upgrade(alembic_config(dsn), "head")
-    publish_notices_sync(dsn)
     return dsn
+
+
+@pytest.fixture
+def fresh_consent_dsn(unpublished_consent_dsn: str) -> str:
+    """A database of its own, for tests that publish synthetic notice versions."""
+    publish_notices_sync(unpublished_consent_dsn)
+    return unpublished_consent_dsn
 
 
 @pytest.fixture(scope="session")

@@ -147,6 +147,15 @@ def records(dsn: str, user_id: uuid.UUID) -> list[asyncpg.Record]:
     )
 
 
+def idempotency_rows(dsn: str, user_id: uuid.UUID) -> list[tuple[uuid.UUID, int]]:
+    rows = query(
+        dsn,
+        "SELECT idempotency_key, response_status FROM idempotency_records WHERE user_id = $1",
+        user_id,
+    )
+    return [(r["idempotency_key"], r["response_status"]) for r in rows]
+
+
 def consent_audit(dsn: str, user_id: uuid.UUID) -> list[asyncpg.Record]:
     return query(
         dsn,
@@ -214,6 +223,40 @@ def test_grant_retry_and_withdraw_are_recorded_and_audited(
     }
 
 
+def test_a_clock_step_back_keeps_each_history_ordered(
+    http: TestClient, sign_in: Callable[..., Client], consent_dsn: str
+) -> None:
+    """An open row decided "in the future" (the database clock later stepped back)."""
+    client = sign_in(http)
+    future = query(
+        consent_dsn,
+        "INSERT INTO consent_records (user_id, purpose, granted, notice_version, source,"
+        " granted_at) VALUES ($1, 'memory', true, $2, 'settings', now() + interval '1 hour')"
+        " RETURNING granted_at",
+        client.user_id,
+        V1,
+    )[0]["granted_at"]
+
+    withdrawn = client.decide(("memory", False, None))
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert client.decide(("memory", True, V1)).status_code == 200
+
+    # Rows can share a timestamp here, so identify them by their audit events.
+    events = consent_audit(consent_dsn, client.user_id)
+    assert [e["action"] for e in events] == ["consent.withdrawn", "consent.granted"]
+    by_id = {str(r["id"]): r for r in records(consent_dsn, client.user_id)}
+    second, third = by_id.pop(events[0]["entity_id"]), by_id.pop(events[1]["entity_id"])
+    [first] = by_id.values()
+
+    # Every row survives; each close is the next row's start, and none predates its row.
+    assert [r["granted"] for r in (first, second, third)] == [True, False, True]
+    assert first["granted_at"] == future and first["withdrawn_at"] == future
+    assert second["granted_at"] == future and second["withdrawn_at"] == third["granted_at"]
+    assert third["granted_at"] >= future and third["withdrawn_at"] is None
+    state = client.states()["memory"]
+    assert state["granted"] is True and not state["reconsent_required"]
+
+
 def test_first_refusal_is_a_decline(
     http: TestClient, sign_in: Callable[..., Client], consent_dsn: str
 ) -> None:
@@ -239,12 +282,14 @@ def test_delayed_retry_never_restores_withdrawn_consent(
     rows_before = records(consent_dsn, client.user_id)
 
     retry = client.decide(("memory", True, V1), key=key)
+    # The privacy property first: the withdrawal stands and nothing new was written.
+    assert client.states()["memory"]["granted"] is False
+    assert records(consent_dsn, client.user_id) == rows_before
+    assert len(consent_audit(consent_dsn, client.user_id)) == 2
+    # Then the mechanism: the original reply is replayed, not a new decision made.
     assert retry.status_code == 200
     assert retry.headers["idempotent-replayed"] == "true"
-    assert retry.json() == first.json()  # the original reply, not a new decision
-    assert records(consent_dsn, client.user_id) == rows_before
-    assert client.states()["memory"]["granted"] is False
-    assert len(consent_audit(consent_dsn, client.user_id)) == 2
+    assert retry.json() == first.json()
 
 
 def test_a_key_is_bound_to_its_request(
@@ -300,6 +345,29 @@ def test_refusals_are_replayed_too(http: TestClient, sign_in: Callable[..., Clie
     assert retry.status_code == 422 and retry.headers["idempotent-replayed"] == "true"
     assert retry.json() == first.json()
     assert client.states()["transcript_retention"]["granted"] is None
+
+
+def test_unpublished_notice_refusal_is_not_stored_under_the_key(
+    build_app: Callable[..., Any],
+    sign_in: Callable[..., Client],
+    unpublished_consent_dsn: str,
+    publish_notices_to: Callable[..., Any],
+) -> None:
+    with TestClient(build_app(unpublished_consent_dsn)) as http:
+        client = sign_in(http)
+        key = uuid.uuid4()
+        early = client.decide(("memory", True, V1), key=key)
+        assert early.status_code == 503 and early.json()["type"].endswith("notice-unpublished")
+        assert records(unpublished_consent_dsn, client.user_id) == []
+        assert idempotency_rows(unpublished_consent_dsn, client.user_id) == []
+
+        publish_notices_to(unpublished_consent_dsn)
+        retry = client.decide(("memory", True, V1), key=key)  # same key, same body
+        assert retry.status_code == 200, retry.text
+        assert "idempotent-replayed" not in retry.headers
+        assert client.states()["memory"]["granted"] is True
+        assert [r["granted"] for r in records(unpublished_consent_dsn, client.user_id)] == [True]
+        assert idempotency_rows(unpublished_consent_dsn, client.user_id) == [(key, 200)]
 
 
 def test_changes_need_an_idempotency_key(

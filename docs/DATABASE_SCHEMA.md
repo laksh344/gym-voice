@@ -1349,8 +1349,11 @@ Implements D-013 (MASTER_CONTEXT §9) and FR-PRV-001/003. 0001's generic owner p
   at most one per purpose by `consent_one_open_per_purpose`). `granted_at` is when that
   decision was made (yes or no) and `withdrawn_at` is when a later decision superseded it.
   No row means never asked, which counts as not granted; every purpose defaults to off.
-  Both come from one database timestamp taken after the user's consent lock is held, and a
-  close never predates the row's own decision.
+  Both come from one database timestamp taken after the user's consent lock is held. If the
+  database clock has stepped back behind the open row's decision, the change takes effect at
+  that decision's time instead: the close never predates its row, and the replacement row's
+  `granted_at` always equals the closed row's `withdrawn_at`, so each purpose's history stays
+  one ordered chain.
 - **`forma_app`** may read its own rows, insert open rows for its own user, and close an open
   row by setting `withdrawn_at`, once. It cannot delete rows, change any other column, or
   reopen a closed row. Account deletion still removes rows through the `users` foreign key.

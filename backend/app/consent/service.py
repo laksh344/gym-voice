@@ -399,15 +399,21 @@ def _json_object(value: Any) -> dict[str, Any]:
 async def _write(
     conn: AsyncConnection, user_id: UUID, source: Source, change: Change, now: datetime
 ) -> None:
-    # One timestamp, taken under the lock after reading state; a close never predates the
-    # row's own decision even if the database clock stepped back.
-    await conn.execute(
-        text(
-            "UPDATE consent_records SET withdrawn_at = GREATEST(:now, granted_at)"
-            " WHERE user_id = :uid AND purpose = :purpose AND withdrawn_at IS NULL"
-        ),
-        {"uid": user_id, "purpose": change.purpose, "now": now},
-    )
+    # One timestamp, taken under the lock after reading state. If the database clock stepped
+    # back behind the open row's decision, the change happens at that decision's time instead:
+    # the close never predates the row, and the replacement starts exactly when it closes,
+    # so each purpose's history stays one ordered chain.
+    closed_at: datetime | None = (
+        await conn.execute(
+            text(
+                "UPDATE consent_records SET withdrawn_at = GREATEST(:now, granted_at)"
+                " WHERE user_id = :uid AND purpose = :purpose AND withdrawn_at IS NULL"
+                " RETURNING withdrawn_at"
+            ),
+            {"uid": user_id, "purpose": change.purpose, "now": now},
+        )
+    ).scalar_one_or_none()
+    decided_at = closed_at if closed_at is not None else now
     record_id: UUID = (
         await conn.execute(
             text(
@@ -421,7 +427,7 @@ async def _write(
                 "granted": change.kind == "granted",
                 "notice": change.notice_version,
                 "source": source,
-                "now": now,
+                "now": decided_at,
             },
         )
     ).scalar_one()
