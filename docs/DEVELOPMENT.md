@@ -28,7 +28,7 @@ The Swift folders contain only Git placeholders.
 | `make schema-sql` | Regenerate `backend/migrations/sql/<revision>.sql` from DATABASE_SCHEMA.md. |
 | `make db-migrate` | `alembic upgrade head` as the database owner (migration URL). |
 | `make db-roles` | Create or update the API login role `forma_api` (idempotent); run after `db-migrate`. |
-| `make db-test-migrations` | Schema drift check, then migration, downgrade, privilege and schema behaviour tests on a throwaway DB. |
+| `make db-test-migrations` | Schema drift check, then migration, downgrade, privilege, schema behaviour and auth API tests on a throwaway DB. |
 | `make eval-smoke` | Fail: agent scenario runner is not implemented. |
 | `make ios-test` | Fail: Xcode workspace and simulator test scheme are not implemented. |
 
@@ -142,6 +142,23 @@ password would break other databases on the same server. Instead, each test sess
 provisions a disposable login, `forma_api_test_<random>` with a random password. It goes
 through the same script and is dropped at the end. The owner's name is read from the server
 (`SELECT current_user`), not assumed.
+
+## Auth locally
+
+The endpoints are `POST /v1/auth/apple`, `/v1/auth/refresh`, `/v1/auth/logout` and
+`/v1/auth/revoke-all`, plus `GET /v1/auth/session` (SECURITY sections 3 and 4).
+
+- **Keys.** In `local`, `test` and `ci`, a missing `FORMA_JWT_PRIVATE_KEY` or
+  `FORMA_REFRESH_TOKEN_KEY` is generated per process with a warning, so tokens die on
+  restart. `staging` and `production` refuse to start without both.
+- **Sign in with Apple.** Sign-in rejects every identity token until
+  `FORMA_APPLE_AUDIENCES` lists the app's bundle or Services ID.
+- **Tests and manual runs.** These never call Apple. `create_app(settings,
+  apple_keys=StaticAppleKeys(...))` injects a synthetic signing key. `backend/tests/conftest.py`
+  has a `SyntheticApple` helper that mints identity tokens for it.
+- **Test coverage.** The API, race and rate-limit tests run in `make db-test-migrations`
+  against a throwaway database, as `forma_api`. The race tests hold the session row lock
+  from a third connection so each interleaving is exercised deterministically.
 
 ## VS Code and Claude Code
 

@@ -1174,7 +1174,9 @@ Implements TRD ADR-007 and SECURITY §3/§4 under decisions D-010 to D-012 (MAST
 - **Sessions.** One `auth_session_families` row per device sign-in; one `auth_refresh_tokens` row
   per refresh generation. Only SHA-256 hashes of tokens and idempotency keys are stored. Every
   state change locks the family row (`SELECT … FOR UPDATE`) first, so rotation, reuse
-  detection, logout and revoke-all are serialized per family.
+  detection, logout and revoke-all are serialized per family; revoke-all locks a user's
+  families in `id` order. Sign-in also takes a transaction-scoped advisory lock on
+  (user, install), so concurrent retries with one Idempotency-Key create one family.
 - **`forma_auth`** can change only `active` families (advance the generation, or revoke for
   `reuse_detected`) and can set a token's `rotated_at` once. It cannot reactivate a family,
   revoke for any other reason, or un-rotate a token.

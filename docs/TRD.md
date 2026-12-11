@@ -84,7 +84,7 @@ Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2 (async) or psycopg 3, Alembic, P
 
 ### 4.3 API conventions
 - REST + JSON, OpenAPI 3.1 as the contract; versioned paths `/v1/...`.
-- Idempotency: all POST/PATCH accept `Idempotency-Key`; stored 48 h.
+- Idempotency: all POST/PATCH accept `Idempotency-Key`; stored 48 h. `POST /v1/auth/apple` and `/v1/auth/refresh` *require* it (UUID): refresh tokens are derived from it, so a retry after a lost response returns the same token without storing it (D-012, SECURITY §4).
 - Errors: RFC 9457 problem+json with stable `type` URIs.
 - Pagination: cursor-based.
 - Time: all timestamps UTC ISO-8601; user-facing schedules stored with IANA time zone.
