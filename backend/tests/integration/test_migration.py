@@ -11,11 +11,18 @@ from alembic.config import Config
 
 pytestmark = pytest.mark.integration
 
-# 0001 shape recorded in MASTER_CONTEXT §11 when the DDL was reviewed; 0002 per §13.
+# 0001 shape recorded in MASTER_CONTEXT §11 when the DDL was reviewed; 0002 per §13;
+# 0003 per §14 (replaces one audit policy with two role-scoped ones).
 TABLES_0001, POLICIES_0001 = 63, 50
 TABLES_0002, POLICIES_0002 = 3, 11
-EXPECTED_TABLES = TABLES_0001 + TABLES_0002
-EXPECTED_POLICIES = POLICIES_0001 + POLICIES_0002
+TABLES_0003, POLICIES_0003 = 0, 1
+EXPECTED_TABLES = TABLES_0001 + TABLES_0002 + TABLES_0003
+EXPECTED_POLICIES = POLICIES_0001 + POLICIES_0002 + POLICIES_0003
+# (revision, previous revision, tables added, policies added), in order.
+REVISIONS = [
+    ("0002_auth", "0001_initial", TABLES_0002, POLICIES_0002),
+    ("0003_audit", "0002_auth", TABLES_0003, POLICIES_0003),
+]
 # Tables with user_id that intentionally have custom (not owner-only, not forced) RLS.
 CUSTOM_RLS_TABLES = {"audit_events", "deletion_requests"}
 
@@ -114,7 +121,7 @@ def test_downgrade_refuses_to_cascade_into_unrelated_objects(
     with pytest.raises(asyncpg.DependentObjectsStillExistError):
         command.downgrade(cfg, "base")
 
-    # Each revision runs in its own transaction: 0002's downgrade committed, then 0001's
+    # Each revision runs in its own transaction: later downgrades committed, then 0001's
     # was refused and rolled back. 0001's schema and the dependent view are intact.
     version = asyncio.run(_fetch(dsn, "SELECT version_num FROM alembic_version"))
     assert [r["version_num"] for r in version] == ["0001_initial"]
@@ -219,6 +226,11 @@ def _catalog_snapshot(dsn: str) -> dict[str, Any]:
                 "schema_acl": await conn.fetchval(
                     "SELECT nspacl::text FROM pg_namespace WHERE nspname = 'public'"
                 ),
+                "constraints": await conn.fetch(
+                    "SELECT c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid)"
+                    " FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace"
+                    " WHERE n.nspname = 'public' ORDER BY 1, 2"
+                ),
                 "functions": await conn.fetch(
                     "SELECT p.oid::regprocedure::text FROM pg_proc p"
                     " JOIN pg_namespace n ON n.oid = p.pronamespace"
@@ -234,21 +246,31 @@ def _catalog_snapshot(dsn: str) -> dict[str, Any]:
     }
 
 
-def test_0002_downgrade_restores_0001_catalog_exactly(
-    make_database: Callable[[], str], alembic_config_for: Callable[[str], Config]
+@pytest.mark.parametrize(
+    ("revision", "previous", "tables_added", "policies_added"),
+    REVISIONS,
+    ids=[r[0] for r in REVISIONS],
+)
+def test_downgrade_restores_the_previous_catalog_exactly(
+    make_database: Callable[[], str],
+    alembic_config_for: Callable[[str], Config],
+    revision: str,
+    previous: str,
+    tables_added: int,
+    policies_added: int,
 ) -> None:
     dsn = make_database()
     cfg = alembic_config_for(dsn)
-    command.upgrade(cfg, "0001_initial")
+    command.upgrade(cfg, previous)
     before = _catalog_snapshot(dsn)
-    assert len(before["tables"]) == TABLES_0001
 
-    command.upgrade(cfg, "0002_auth")
+    command.upgrade(cfg, revision)
     during = _catalog_snapshot(dsn)
-    assert len(during["tables"]) == TABLES_0001 + TABLES_0002
-    assert len(during["policies"]) == POLICIES_0001 + POLICIES_0002
+    assert len(during["tables"]) == len(before["tables"]) + tables_added
+    assert len(during["policies"]) == len(before["policies"]) + policies_added
+    assert during != before
 
-    command.downgrade(cfg, "0001_initial")
+    command.downgrade(cfg, previous)
     assert _catalog_snapshot(dsn) == before
 
 
@@ -292,3 +314,60 @@ def test_downgrade_keeps_cluster_roles_and_other_databases_working(
             await conn.close()
 
     assert asyncio.run(use_first_database()) >= 0
+
+
+LEGACY_AUDIT = [
+    # (action, actor_id, entity_id, metadata): valid under 0001/0002, not under 0003's checks.
+    ("legacy", None, None, "{}"),
+    ("test.ran", "synthetic.person@example.invalid", None, "{}"),
+    ("test.ran", None, "not-a-uuid", "{}"),
+    ("test.ran", None, None, "[]"),
+    ("test.ran", None, None, '{"k": "' + "x" * 2100 + '"}'),
+]
+
+
+def test_0003_upgrade_keeps_existing_audit_evidence(
+    make_database: Callable[[], str], alembic_config_for: Callable[[str], Config]
+) -> None:
+    """Rows written before 0003 survive the upgrade unchanged; new rows must pass the checks."""
+    dsn = make_database()
+    cfg = alembic_config_for(dsn)
+    command.upgrade(cfg, "0002_auth")
+    for action, actor_id, entity_id, metadata in LEGACY_AUDIT:
+        _execute(
+            dsn,
+            "INSERT INTO audit_events (actor_type, action, actor_id, entity_id, metadata)"
+            f" VALUES ('system', '{action}', {_lit(actor_id)}, {_lit(entity_id)}, '{metadata}')",
+        )
+    sql = "SELECT action, actor_id, entity_id, metadata::text AS m FROM audit_events ORDER BY id"
+    before = [tuple(r) for r in asyncio.run(_fetch(dsn, sql))]
+
+    command.upgrade(cfg, "0003_audit")
+    assert [tuple(r) for r in asyncio.run(_fetch(dsn, sql))] == before
+    checks = asyncio.run(
+        _fetch(
+            dsn,
+            "SELECT conname, convalidated FROM pg_constraint"
+            " WHERE conrelid = 'audit_events'::regclass AND contype = 'c' ORDER BY 1",
+        )
+    )
+    added = {
+        "audit_events_action_format",
+        "audit_events_actor_id_format",
+        "audit_events_entity_id_format",
+        "audit_events_metadata_object",
+        "audit_events_metadata_size",
+    }
+    assert {r["conname"] for r in checks} >= added
+    assert not any(r["convalidated"] for r in checks if r["conname"] in added)
+    with pytest.raises(asyncpg.CheckViolationError):
+        _execute(dsn, "INSERT INTO audit_events (actor_type, action) VALUES ('system', 'legacy')")
+
+    # The round trip still works with the legacy rows in place.
+    command.downgrade(cfg, "0002_auth")
+    command.upgrade(cfg, "head")
+    assert len(asyncio.run(_fetch(dsn, sql))) == len(LEGACY_AUDIT)
+
+
+def _lit(value: str | None) -> str:
+    return "NULL" if value is None else f"'{value}'"

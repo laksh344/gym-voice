@@ -160,6 +160,18 @@ The endpoints are `POST /v1/auth/apple`, `/v1/auth/refresh`, `/v1/auth/logout` a
   against a throwaway database, as `forma_api`. The race tests hold the session row lock
   from a third connection so each interleaving is exercised deterministically.
 
+## Audit events
+
+Write audit rows only through `app.audit.record(conn, event, ...)` inside the request's
+transaction. Each action is a class in `backend/app/audit/events.py`; its fields are the
+metadata. Defining a field as a plain `str`, a dict, a list or a nested model fails at import
+(`AuditEventError`), because free text is where PII leaks in. Use an enum, `Literal`, `bool`,
+`int`, `UUID`, or a `str` whose `pattern` is one of the reviewed formats in
+`backend/app/audit/formats.py` (adding a format is a privacy review). `record` takes no
+actor id: user events use the user's id and system events their class's `system_actor`.
+Entity ids must be UUIDs. The database rejects rows for another user
+(`forma_app`) and non-`auth.*` actions (`forma_auth`); see DATABASE_SCHEMA §14.
+
 ## VS Code and Claude Code
 
 Install VS Code on Windows and the Microsoft WSL extension. From Ubuntu, in the

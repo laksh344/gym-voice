@@ -273,6 +273,48 @@ Mutations 1–11 still give the same results after these fixes.
 | `make backend-test` | 106 passed |
 | `make db-test-migrations` | 83 passed |
 
+## Audit log (PR C, `feat/m1-audit`)
+
+Migration 0003_audit (DATABASE_SCHEMA §14, D-014) and the typed event registry
+(`backend/app/audit/`). The five auth events now go through the registry with unchanged
+metadata. The local dev database was upgraded 0002 → 0003 with `make db-migrate`.
+
+| Check | Result |
+|---|---|
+| `make lint` | clean |
+| `make backend-typecheck` | 0 errors |
+| `make backend-test` | 124 passed (18 new registry tests) |
+| `make db-test-migrations` | 101 passed (17 new audit tests; the downgrade test now covers 0002 and 0003, with constraints in the catalog snapshot) |
+| `make licence-check` | passed (no new dependencies) |
+| `make hooks-check` | passed |
+
+| Plan item | Tests |
+|---|---|
+| Scoped inserts | `forma_app` inserts as user/agent/system for the session's user; another user, NULL user, `admin`, or no session user are rejected by RLS. `forma_auth` inserts `auth.*` only, for a named user, as user/system |
+| Shape checks | 8 malformed action names, 4 non-object metadata values, and metadata over 2 KiB are rejected by named CHECKs |
+| Append-only | UPDATE, DELETE and SELECT are denied to both roles |
+| Typed registry | Plain `str`, `str \| None`, length-only `str`, dict, list, nested model and float fields are refused at class definition; enums, `Literal`, bool, int, UUID and pattern-constrained strings are accepted. Bad or duplicate action names, missing actor types, extra or wrongly typed payload keys, a disallowed actor type, an `entity_id` on an event without an entity type, and unregistered events are refused |
+| Auth regression | All auth API, race and privilege tests pass with the same audit rows |
+
+Mutation checks:
+
+| # | Mutation | Failing tests |
+|---|---|---|
+| 1 | 0001's unscoped `WITH CHECK (true)` policy instead of the two scoped ones | the three scoping tests |
+| 2 | Registry accepts any field type | all 7 refused-field cases |
+| 3 | No action-format CHECK | all 8 malformed-action cases |
+
+### Review fixes for PR C (after `08a0f1d`)
+
+The new DB tests were run against `08a0f1d`'s app and migrations: all 7 fail there.
+
+| # | Finding | Fix | Regression tests |
+|---|---|---|---|
+| P2 | `actor_id`/`entity_id` accepted arbitrary strings; a metadata `pattern='.*'` passed the registry | `record` no longer takes an actor id: user events use the user's id, system events a fixed lower-case `system_actor` checked at registration. `entity_id` must be a UUID, and is required exactly when the event has an entity type. String metadata must use a reviewed pattern (`app/audit/formats.py`). In the database, both roles' policies require a user actor's id to equal `user_id`, and CHECKs restrict `actor_id` to a UUID or short lower-case name and `entity_id` to a UUID | `test_user_actor_must_be_the_rows_user`, `test_identifiers_are_not_free_text` (5 cases), and unit tests for match-anything/unreviewed patterns, missing or free-text system actors, admin events, and string or missing entity and user ids |
+| P2 | A populated upgrade failed: an undotted legacy action blocked 0003 | 0003's CHECKs are `NOT VALID`: enforced for every new row, while rows written earlier stay exactly as recorded (audit evidence is append-only) | `test_0003_upgrade_keeps_existing_audit_evidence`: five legacy rows that break each new rule survive the upgrade unchanged, the CHECKs are present but not validated, a new bad row is refused, and downgrade/upgrade still works |
+
+Local run: lint clean, pyright 0 errors, 126 unit / 108 DB passed.
+
 ## Remaining scope
 
 Consent, the tool gateway, agent runtime, engines, agent evaluations and iOS tests are
