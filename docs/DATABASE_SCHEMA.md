@@ -1286,3 +1286,36 @@ CREATE POLICY auth_families_owner_revoke ON auth_session_families FOR UPDATE TO 
 GRANT SELECT (id, install_id, status, created_at, revoked_at, revoked_reason) ON auth_session_families TO forma_app;
 GRANT UPDATE (status, revoked_at, revoked_reason) ON auth_session_families TO forma_app;
 ```
+
+## 14. Migration 0003_audit — role-scoped audit inserts
+
+Implements D-014 (MASTER_CONTEXT §9). 0001's `audit_insert_only` policy allowed any role to
+insert any audit row, so a user's transaction could write events naming another user.
+
+- **`forma_app`** may insert only rows for the session's user (`user_id = app.user_id`), as
+  `user`, `agent` or `system`. `admin` events come from the break-glass path, never the API.
+- **`forma_auth`** works before a user is known, so `user_id` cannot come from the session;
+  it may insert only `auth.*` actions, as `user` or `system`, for a named user.
+- **Shape checks.** `action` is dotted lower-case (`domain.event`); `metadata` is a JSON object
+  of at most 2 KiB. Metadata keys and types are fixed per action by the typed registry in
+  `backend/app/audit/events.py`, which refuses free-text string fields, so raw content and
+  PII have no field to land in.
+- **Retention** (24 months, §12) is enforced by the M6 scheduler job; the table is not
+  partitioned yet (D-014).
+
+```sql
+-- migration: 0003_audit
+-- =========================================================
+-- 0003_audit — role-scoped audit inserts and shape checks
+-- =========================================================
+DROP POLICY audit_insert_only ON audit_events;
+CREATE POLICY audit_app_insert ON audit_events FOR INSERT TO forma_app
+  WITH CHECK (user_id = app_current_user_id() AND actor_type IN ('user','agent','system'));
+CREATE POLICY audit_auth_insert ON audit_events FOR INSERT TO forma_auth
+  WITH CHECK (user_id IS NOT NULL AND action LIKE 'auth.%' AND actor_type IN ('user','system'));
+
+ALTER TABLE audit_events
+  ADD CONSTRAINT audit_events_action_format CHECK (action ~ '^[a-z_]+(\.[a-z_]+)+$'),
+  ADD CONSTRAINT audit_events_metadata_object CHECK (jsonb_typeof(metadata) = 'object'),
+  ADD CONSTRAINT audit_events_metadata_size CHECK (octet_length(metadata::text) <= 2048);
+```

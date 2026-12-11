@@ -25,7 +25,6 @@ from app import audit
 from app.auth.tokens import derive_refresh_token, idempotency_key_hash, token_hash
 from app.db import auth_transaction, user_transaction
 
-FAMILY_ENTITY = "auth_session_family"
 _SYSTEM_ACTOR = "auth"
 
 
@@ -172,13 +171,11 @@ async def _revoke_for_reuse(
     )
     await audit.record(
         conn,
-        action="auth.refresh_reuse_detected",
+        audit.events.AuthRefreshReuseDetected(generation_presented=presented),
         actor_type="system",
         actor_id=_SYSTEM_ACTOR,
         user_id=user_id,
-        entity_type=FAMILY_ENTITY,
         entity_id=str(family_id),
-        metadata={"generation_presented": presented},
     )
     return Reused()
 
@@ -227,7 +224,7 @@ async def sign_in(
                 new_user = True
                 await audit.record(
                     conn,
-                    action="auth.user_created",
+                    audit.events.AuthUserCreated(),
                     actor_type="system",
                     actor_id=_SYSTEM_ACTOR,
                     user_id=_uuid(user["id"]),
@@ -309,13 +306,11 @@ async def sign_in(
         )
         await audit.record(
             conn,
-            action="auth.signed_in",
+            audit.events.AuthSignedIn(new_user=new_user),
             actor_type="user",
             actor_id=str(user_id),
             user_id=user_id,
-            entity_type=FAMILY_ENTITY,
             entity_id=str(family_id),
-            metadata={"new_user": new_user},
         )
         return Issued(
             user_id=user_id,
@@ -514,11 +509,10 @@ async def logout(
         )
         await audit.record(
             conn,
-            action="auth.logout",
+            audit.events.AuthLogout(),
             actor_type="user",
             actor_id=str(user_id),
             user_id=user_id,
-            entity_type=FAMILY_ENTITY,
             entity_id=str(session_id),
         )
         return Revoked(sessions=1)
@@ -564,10 +558,9 @@ async def revoke_all(
         )
         await audit.record(
             conn,
-            action="auth.revoke_all",
+            audit.events.AuthRevokeAll(sessions_revoked=len(ids)),
             actor_type="user",
             actor_id=str(user_id),
             user_id=user_id,
-            metadata={"sessions_revoked": len(ids)},
         )
         return Revoked(sessions=len(ids))

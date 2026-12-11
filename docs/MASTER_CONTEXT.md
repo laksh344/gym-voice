@@ -156,6 +156,8 @@ Forma is an **agent-native personal fitness intelligence app** for iPhone. Every
 | D-010 | 2026-12-09 | Pre-auth lookups (sign-in, refresh, rate limits) run as the narrow NOLOGIN role `forma_auth`, never BYPASSRLS; the API logs in as `forma_api` (NOINHERIT, member of `forma_app` and `forma_auth`), provisioned outside migrations (DATABASE_SCHEMA §13) | Approved | Founder |
 | D-011 | 2026-12-09 | Auth rate limits use fixed-window counters in the shared Postgres database (HMAC-keyed buckets, no raw IPs or Apple IDs), so limits hold across API instances without Redis | Approved | Founder (auth plan rev. 2) |
 | D-012 | 2026-12-09 | Refresh tokens are HMAC-derived from family, generation and the request's Idempotency-Key, so a lost-response retry gets the same token within 48 h while only hashes are stored; any other reuse revokes the family | Approved | Founder (auth plan rev. 2) |
+| D-013 | 2026-12-11 | Consent is a supersede chain on `consent_records` (the open row is the current decision; history is never edited or deleted by the app). Dependent purposes need their parent and are withdrawn with it. `source = 'voice'` is refused until spoken consent is designed (changing consent is T3). Notices are versioned and hash-pinned; drafts are written by engineering and production refuses to start while any current notice is a draft | Approved | Founder (audit/consent plan) |
+| D-014 | 2026-12-11 | Audit inserts are scoped per role (`forma_app`: only the session's user; `forma_auth`: only `auth.*`), and audit metadata is typed per action with free-text fields refused. The 24-month retention job is deferred to the M6 scheduler | Approved | Founder (audit/consent plan) |
 
 Add new rows; never edit history. A reversed decision gets a new row.
 
