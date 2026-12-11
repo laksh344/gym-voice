@@ -374,9 +374,117 @@ Manual run under uvicorn (`local`, synthetic Apple key):
 The log held 20 lines and contained none of the Apple `sub`, install ID, identity token,
 access token or user ID.
 
+### Review fixes for PR D (after `7da9884`)
+
+Reviewed: `7da9884`. Fixed: `ac20dcd`. The fixes landed in three commits:
+
+- `ba1fba3`: the review fixes. It sits on `1149246`, which merges PR C's fixes (`255977d`).
+- `83ddca1`: replacement rows start at the superseded row's close. Found by the follow-up test for mutation 21.
+- `ac20dcd`: a stricter timestamp test.
+
+`ac20dcd` has the same app and migration code as `83ddca1`.
+
+| # | Finding | Fix | Regression tests |
+|---|---|---|---|
+| P1 | A delayed retry re-applied an old grant after a withdrawal; `Idempotency-Key` was ignored | `POST /v1/consents` requires a UUID `Idempotency-Key`. In the same transaction as the change, `idempotency_records` stores the key, the request's SHA-256 and the reply, scoped to the user. A matching retry within 48 h replays the stored reply (`Idempotent-Replayed: true`). A different body gets 422 `idempotency-key-reused`, and an expired key gets 422 `idempotency-key-expired`. Neither re-executes. Refusals (4xx) are stored and replayed too. 5xx replies are not stored, so a retry after the cause is fixed applies | `test_delayed_retry_never_restores_withdrawn_consent` (checks first that the withdrawal stands), `test_a_key_is_bound_to_its_request`, `test_keys_are_scoped_to_their_user`, `test_expired_keys_are_never_re_executed`, `test_refusals_are_replayed_too`, `test_unpublished_notice_refusal_is_not_stored_under_the_key`, `test_changes_need_an_idempotency_key`, `test_concurrent_retries_apply_once`, `test_idempotency_replies_are_private_and_append_only` |
+| P1 | Authorization could end (suspension, logout, revocation) before the consent write committed | The change transaction locks the user row, then the calling session family, `FOR SHARE`, and requires both active. A revocation either commits first (the change is refused with 401) or waits for the change | `test_authorization_ending_mid_request_refuses_the_change` (account suspended, session revoked), `test_a_change_in_flight_holds_off_revocation` |
+| P2 | `require_consent()` did not serialize protected work with a withdrawal | Changes take the user's consent advisory lock exclusively. `require_consent(conn, user_id, *purposes)` takes it shared and holds it until commit. The contract for external side effects is documented in DEVELOPMENT.md | `test_withdrawal_waits_for_protected_work_in_flight`, `test_protected_work_after_a_withdrawal_sees_it`, `test_racing_changes_serialize_per_user` (both orders) |
+| P2 | Transaction-start timestamps could block a withdrawal (close-after-decide CHECK) | One `clock_timestamp()` is taken after the lock and the reads. If the database clock stepped back behind the open row's decision, the change takes effect at that decision's time: the close is clamped, and the replacement row starts exactly at the close | `test_a_transaction_that_started_earlier_can_still_withdraw` (stamped strictly after the grant it supersedes), `test_a_clock_step_back_keeps_each_history_ordered` (future-dated open row withdrawn and re-granted; all rows kept, each close equals the next row's start, audit ids match) |
+| P2 | Instances running different app versions enforced different notices | `consent_notice_versions` is the published catalog. It is written only by the owner (`make db-notices`, a deploy step), is immutable (trigger and privileges), and drafts are publishable only in local/test/ci. Every instance enforces the published catalog. An instance without the current text answers the notice request with 503 rather than other text | `test_every_instance_enforces_the_published_notice`, `test_minor_notice_change_keeps_consent`, `test_published_notices_are_immutable`, `test_drafts_are_published_only_in_development`, `test_app_reads_but_never_writes_published_notices`, unit catalog tests |
+| P2 | New dependent grants accepted a parent that needs re-consent | A dependent needs each parent to be *effective*: granted in the same batch, or an existing grant on a notice that still counts | `test_dependent_needs_a_parent_that_still_counts` (API and unit: material bump, renewed in the batch, minor bump, legacy version) |
+| P2 | A populated upgrade failed: legacy rows blocked 0004's CHECKs | 0004's new CHECKs are `NOT VALID`: enforced for new rows, while existing evidence is kept as recorded | `test_0004_upgrade_keeps_existing_consent_evidence` |
+
+**`ac20dcd`'s tests against each version.** Each run uses the code and migrations from the commit named, and the test files from `ac20dcd`. `7da9884` has no notice publishing, so on that run the publishing fixture is a no-op.
+
+| Test module | `7da9884` (reviewed) | `ba1fba3` (first fix) | `ac20dcd` (fixed) |
+|---|---|---|---|
+| unit `test_consent_rules` (29) | **import error** (`NoticeCatalog` doesn't exist) | 29 passed | 29 passed |
+| `test_consent_api` (30) | 17 passed, 13 failed | 29 passed, 1 failed (clock step-back) | 30 passed |
+| `test_consent_service` (11) | **import error** (`app.consent.publish` doesn't exist) | 11 passed | 11 passed |
+| `test_consent_privileges` (8) | 6 passed, 2 failed | 8 passed | 8 passed |
+| `test_migration` (15) | 10 passed, 5 failed | 15 passed | 15 passed |
+
+The import errors are not behavioural results. The tests for the authorization and locking findings, and the unit dependency test, cannot run against `7da9884`. For those findings, the evidence is the mutation checks below: undoing each fix in `ac20dcd` turns them red.
+
+Failing on `7da9884` because of a reviewed bug (regression coverage):
+
+| Test | On `7da9884` |
+|---|---|
+| `test_delayed_retry_never_restores_withdrawn_consent` | The delayed retry restored consent: `granted` was `True` after the withdrawal |
+| `test_a_key_is_bound_to_its_request` | 200, not 422: a different body under the same key was executed |
+| `test_refusals_are_replayed_too` | 200, not 422: the refused request was executed on retry |
+| `test_changes_need_an_idempotency_key` | 200, not 400 |
+| `test_a_clock_step_back_keeps_each_history_ordered` | 500: `consent_records_closed_after_decided` CHECK violation, so the user could not withdraw |
+| `test_every_instance_enforces_the_published_notice` | The newer instance demanded re-consent before the notice was published |
+| `test_minor_notice_change_keeps_consent` | 409: the instance enforced its own registry |
+| `test_0004_upgrade_keeps_existing_consent_evidence` | The upgrade failed on `consent_records_notice_version_format` |
+
+Failing on `7da9884` only because the feature or test setup is new (extra safeguards, not regressions):
+
+- `test_expired_keys_are_never_re_executed` and the two new privilege tests: their tables don't exist.
+- `test_published_notices_are_immutable` and `test_drafts_are_published_only_in_development`: there is no publishing.
+- `test_unpublished_notice_refusal_is_not_stored_under_the_key`: 200, because old code reads notices from the instance, so "unpublished" can't happen.
+- `test_notices_are_served_by_purpose`: the test calls the new `text()` signature.
+- API `test_dependent_needs_a_parent_that_still_counts`: it stops at an earlier 409 from per-instance notices.
+- Migration round trip, schema shape and `downgrade_restores[0004_consent]`: the table counts include the two new tables.
+- `test_0003_upgrade_keeps_existing_audit_evidence`: this is PR C's regression test, and `7da9884` predates `255977d`.
+
+Passing on both `7da9884` and `ac20dcd` (33 tests; they guard existing behaviour):
+
+- API (17): initial state; grant/retry/withdraw with audit; first refusal; keys scoped per user; outdated notice; dependent needs its parent; parent withdrawal cascades; 5 invalid requests; users see only their own consent; 3 inactive-account cases; no session.
+- All 6 original privilege tests.
+- 10 migration/RLS tests: downgrade preserves unrelated objects and refuses to cascade; RLS on every user-owned table; 3 roles-cannot-bypass-RLS cases; NOINHERIT memberships; catalog restore for 0002 and 0003; cluster roles kept.
+
+**Mutation checks on `ac20dcd`'s code.** Each check applies one edit, runs the 93 consent and migration tests, then reverts. 1–7 are from the original PR and still caught. After the full 25-mutation run, one test was made stricter; mutation 14 was then rerun and caught. The others are unaffected.
+
+| # | Mutation | Failing tests |
+|---|---|---|
+| 8 | Stored key ignored | delayed retry, key bound, expiry, refusals replayed, concurrent retries |
+| 9 | Key not bound to its request body | `test_a_key_is_bound_to_its_request` |
+| 10 | Expired keys replayed | `test_expired_keys_are_never_re_executed` |
+| 11, 23 | Account not re-checked / not locked `FOR SHARE` | `authorization_ending_mid_request[account suspended]` (23 also `a_change_in_flight_holds_off_revocation`) |
+| 12, 24 | Session not re-checked / not locked `FOR SHARE` | `authorization_ending_mid_request[session revoked]` |
+| 13 | `require_consent` takes no shared lock | both protected-work tests |
+| 14 | Transaction-start `now()` instead of `clock_timestamp()` | `test_a_transaction_that_started_earlier_can_still_withdraw` |
+| 15 | The notice endpoint trusts the instance's registry | `test_every_instance_enforces_the_published_notice` |
+| 16, 17 | Publishing may change a published version; the immutability trigger is dropped | `test_published_notices_are_immutable` |
+| 18 | A parent that needs re-consent still counts | the API and unit dependency tests |
+| 19, 20 | 0004's CHECKs validated against legacy rows | `test_0004_upgrade_keeps_existing_consent_evidence` |
+| 21 | Close time not clamped to the row's decision | `test_a_clock_step_back_keeps_each_history_ordered` (500) |
+| 22 | 5xx replies stored under the key | `test_unpublished_notice_refusal_is_not_stored_under_the_key` |
+| 25 | Replacement row starts at the clock time, not at the close | `test_a_clock_step_back_keeps_each_history_ordered` |
+
+Result: 25 of 25 caught; none survived.
+
+**Manual run on a disposable database.** A new database was created in the local Postgres container, migrated to 0004 with `make db-migrate`, and given roles with `make db-roles`. Notices were published mid-run with `make db-notices`. The app ran under uvicorn (`local`, synthetic Apple key). The database was dropped afterwards.
+
+| Step | Result |
+|---|---|
+| Sign-up; `GET /v1/consents` | 200; 14 purposes, all null |
+| Notice before publishing | 503 `notice-unpublished` |
+| Grant memory with key K0 before publishing | 503 `notice-unpublished`; 0 idempotency records |
+| `make db-notices`, then the same K0 and body | 200, memory granted, not a replay |
+| Withdraw; grant on the published notice; retry with a new key | 200, 200, 200; 3 rows for memory |
+| Stale notice | 409 `notice-outdated`, current version returned |
+| `transcript_retention` alone | 422 `consent-dependency`, requires `voice_processing` |
+| Grant calls + recording; withdraw calls | 200, 200; both false |
+| Grant calendar with key K; withdraw; delayed retry with K | 200, 200; 200 `Idempotent-Replayed: true`, and calendar **stays false** |
+| K with a different body; no key; source `voice` | 422 `idempotency-key-reused`; 400 `idempotency-key-required`; 422 `consent-source-not-allowed` |
+| Audit | 9 consent events, including `consent.withdrawn:call_recording` with `cascaded_from` `voip_calls` |
+
+The log held 30 lines and contained none of the Apple `sub`, install ID, identity token, access token or user ID.
+
+Local run on `ac20dcd`:
+
+- `make lint`: clean.
+- `make backend-typecheck` (pyright): 0 errors.
+- `make backend-test`: 155 unit tests passed.
+- `make db-test-migrations`: 159 DB tests passed.
+- `make licence-check` and `make hooks-check`: passed.
+
 ## Remaining scope
 
-Consent, the tool gateway, agent runtime, engines, agent evaluations and iOS tests are
+The tool gateway, agent runtime, engines, agent evaluations and iOS tests are
 not implemented. Apple bundle/Services IDs are configuration only, set once the developer
 account exists. Abandoned rate-limit buckets are removed only on write. The hourly sweep
 in DATABASE_SCHEMA §12 belongs with the scheduler.
