@@ -482,6 +482,49 @@ Local run on `ac20dcd`:
 - `make db-test-migrations`: 159 DB tests passed.
 - `make licence-check` and `make hooks-check`: passed.
 
+### Third review fixes for PR D (after `13b23a7`)
+
+Reviewed: `13b23a7`. Fixed: `b50029c`.
+
+| # | Finding | Fix | Regression tests |
+|---|---|---|---|
+| P2 | A historical draft blocked publishing: with draft V1 kept and an approved V2 added, the startup gate passed but `make db-notices` refused V1 before publishing V2 into a new production database | Outside local/test/ci, publishing refuses up front if any purpose's *current* version is a draft, so nothing is published. Otherwise it skips older drafts, which were never live there | `test_historical_drafts_do_not_block_an_approved_rollout`: all 14 V2s are published and no drafts; a rerun is a no-op; the app grants on V2 and refuses V1. `test_drafts_are_published_only_in_development` now also checks that a refused publish writes nothing |
+| P2 | Audit timestamps could reverse a grant and a withdrawal: consent events took the transaction-start `now()` | `audit.record()` takes an optional `occurred_at` (default unchanged). Consent passes the decision time, so each event's `occurred_at` equals its row's `granted_at` | `occurred_at` is checked in `test_a_transaction_that_started_earlier_can_still_withdraw`, `test_a_clock_step_back_keeps_each_history_ordered` and `test_grant_retry_and_withdraw_are_recorded_and_audited` |
+| P2 | A legacy withdrawal was listed as never asked: a pre-0004 closed row with no open successor gave `granted: null` | Listing reads each purpose's open row or, failing that, its latest closed row, and reports it as withdrawn. `granted` is false and `decided_at` is the close; `source` and `notice_version` are null because they weren't stored. `require_consent` still reads open rows only. Deciding treats the purpose as off, so re-sending "off" is a no-op, and a later decision starts no earlier than the close | `test_a_legacy_withdrawal_is_listed_as_withdrawn` (closed earlier; clock stepped back), and `test_0004_upgrade_keeps_existing_consent_evidence`, which now asserts withdrawn rather than `null`, permission denied, and "off" a no-op |
+
+`b50029c`'s 96 consent and migration tests against each version:
+
+| | `13b23a7` (reviewed) | `b50029c` (fixed) |
+|---|---|---|
+| Passed | 89 | 96 |
+| Failed | 7 | 0 |
+
+The 7 failures on `13b23a7` are all for the reviewed bugs:
+
+- The rollout test raises `NoticeError: memory 2026-12-11.1 is a draft; refusing in production`.
+- The three audit-time tests get transaction-start times that differ from the decision times.
+- The three legacy-withdrawal tests (two API cases and the migration test) get `granted: None` rather than `False`.
+
+The other 89 pass on both versions.
+
+**Mutation checks:** all 30 run on `b50029c`'s code; all 30 caught, none survived. Mutations 1–25 are as listed above, and still caught.
+
+| # | Mutation | Failing tests |
+|---|---|---|
+| 26 | Historical drafts refused when publishing | `test_historical_drafts_do_not_block_an_approved_rollout` |
+| 27 | Audit rows stamped at transaction start | the three audit-time tests |
+| 28 | Listing reads open rows only | both legacy-withdrawal API cases and `test_0004_upgrade_keeps_existing_consent_evidence` |
+| 29 | A legacy withdrawal counts as the current grant when deciding | the same three |
+| 30 | A new decision may predate the legacy close | `test_a_legacy_withdrawal_is_listed_as_withdrawn[clock stepped back]` |
+
+Local run on `b50029c`:
+
+- `make lint`: clean.
+- `make backend-typecheck` (pyright): 0 errors.
+- `make backend-test`: 155 unit tests passed.
+- `make db-test-migrations`: 162 DB tests passed.
+- `make licence-check` and `make hooks-check`: passed.
+
 ## Remaining scope
 
 The tool gateway, agent runtime, engines, agent evaluations and iOS tests are
