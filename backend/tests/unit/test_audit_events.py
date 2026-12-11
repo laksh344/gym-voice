@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app import audit
 from app.audit import REGISTRY, AuditEvent, AuditEventError, events
 from app.audit.base import actors
+from app.audit.formats import NOTICE_VERSION
 
 USER = uuid.UUID("00000000-0000-4000-8000-0000000000a1")
 
@@ -58,8 +59,8 @@ def test_safe_field_types_are_accepted() -> None:
         ref: uuid.UUID
         colour: Colour
         kind: Literal["a", "b"]
-        code: Annotated[str, Field(pattern=r"^[a-z]{1,8}$")]
-        other: Annotated[str, StringConstraints(pattern=r"^[0-9]+$")] | None = None
+        code: Annotated[str, Field(pattern=NOTICE_VERSION)]
+        other: Annotated[str, StringConstraints(pattern=NOTICE_VERSION)] | None = None
 
     assert REGISTRY["test.safe"] is Safe
 
@@ -70,12 +71,24 @@ def test_safe_field_types_are_accepted() -> None:
         str,
         str | None,
         Annotated[str, Field(max_length=10)],
+        Annotated[str, Field(pattern=".*")],
+        Annotated[str, Field(pattern=r"^[a-z]{1,8}$")],
         dict[str, str],
         list[int],
         Nested,
         float,
     ],
-    ids=["str", "optional str", "length-only str", "dict", "list", "nested model", "float"],
+    ids=[
+        "str",
+        "optional str",
+        "length-only str",
+        "match-anything pattern",
+        "unreviewed pattern",
+        "dict",
+        "list",
+        "nested model",
+        "float",
+    ],
 )
 def test_free_text_and_structured_fields_are_refused(annotation: Any) -> None:
     with pytest.raises(AuditEventError, match="no free text"):
@@ -105,6 +118,22 @@ def test_duplicate_and_incomplete_events_are_refused() -> None:
     with pytest.raises(AuditEventError, match="dotted lower-case"):
         # A subclass must declare its own action rather than inherit one.
         type("Inherited", (events.AuthLogout,), {})
+    with pytest.raises(AuditEventError, match="system_actor"):
+        type(
+            "NoSystemActor", (AuditEvent,), {"action": "test.sys", "actor_types": actors("system")}
+        )
+    with pytest.raises(AuditEventError, match="system_actor"):
+        type(
+            "FreeTextActor",
+            (AuditEvent,),
+            {
+                "action": "test.sys",
+                "actor_types": actors("system"),
+                "system_actor": "synthetic.person@example.invalid",
+            },
+        )
+    with pytest.raises(AuditEventError, match="break-glass"):
+        type("Admin", (AuditEvent,), {"action": "test.admin", "actor_types": actors("admin")})
 
 
 def test_event_payloads_are_strict_and_closed() -> None:
@@ -133,10 +162,15 @@ async def test_record_writes_the_event_contract() -> None:
         events.AuthSignedIn(new_user=True),
         user_id=USER,
         actor_type="user",
-        actor_id=str(USER),
-        entity_id=str(family),
+        entity_id=family,
     )
-    [params] = fake.params
+    await audit.record(
+        cast(AsyncConnection, fake), events.AuthUserCreated(), user_id=USER, actor_type="system"
+    )
+    signed_in, created = fake.params
+    assert signed_in["actor_id"] == str(USER)  # derived, never passed in
+    assert created["actor_id"] == "auth" and created["entity_id"] is None
+    params = signed_in
     assert params["action"] == "auth.signed_in"
     assert params["entity_type"] == "auth_session_family"
     assert params["entity_id"] == str(family)
@@ -150,7 +184,31 @@ async def test_record_refuses_contract_violations() -> None:
         await audit.record(fake, events.AuthUserCreated(), user_id=USER, actor_type="user")
     with pytest.raises(AuditEventError, match="entity"):
         await audit.record(
-            fake, events.AuthUserCreated(), user_id=USER, actor_type="system", entity_id="x"
+            fake, events.AuthUserCreated(), user_id=USER, actor_type="system", entity_id=USER
+        )
+    with pytest.raises(AuditEventError, match="entity"):
+        await audit.record(fake, events.AuthLogout(), user_id=USER, actor_type="user")
+    leaky: Any = "synthetic.person@example.invalid"
+    with pytest.raises(AuditEventError, match="must be a UUID"):
+        await audit.record(
+            fake, events.AuthLogout(), user_id=USER, actor_type="user", entity_id=leaky
+        )
+    with pytest.raises(AuditEventError, match="must be a UUID"):
+        await audit.record(
+            fake, events.AuthRevokeAll(sessions_revoked=1), user_id=leaky, actor_type="user"
+        )
+    with pytest.raises(AuditEventError, match="actor_type"):
+        await audit.record(
+            fake, events.AuthRevokeAll(sessions_revoked=1), user_id=USER, actor_type="admin"
+        )
+    with pytest.raises(TypeError):
+        await audit.record(  # type: ignore[call-arg]
+            fake,
+            events.AuthLogout(),
+            user_id=USER,
+            actor_type="user",
+            entity_id=USER,
+            actor_id=leaky,
         )
     del REGISTRY["auth.logout"]
     with pytest.raises(AuditEventError, match="not a registered"):

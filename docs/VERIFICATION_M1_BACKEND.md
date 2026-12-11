@@ -304,6 +304,17 @@ Mutation checks:
 | 2 | Registry accepts any field type | all 7 refused-field cases |
 | 3 | No action-format CHECK | all 8 malformed-action cases |
 
+### Review fixes for PR C (after `08a0f1d`)
+
+The new DB tests were run against `08a0f1d`'s app and migrations: all 7 fail there.
+
+| # | Finding | Fix | Regression tests |
+|---|---|---|---|
+| P2 | `actor_id`/`entity_id` accepted arbitrary strings; a metadata `pattern='.*'` passed the registry | `record` no longer takes an actor id: user events use the user's id, system events a fixed lower-case `system_actor` checked at registration. `entity_id` must be a UUID, and is required exactly when the event has an entity type. String metadata must use a reviewed pattern (`app/audit/formats.py`). In the database, both roles' policies require a user actor's id to equal `user_id`, and CHECKs restrict `actor_id` to a UUID or short lower-case name and `entity_id` to a UUID | `test_user_actor_must_be_the_rows_user`, `test_identifiers_are_not_free_text` (5 cases), and unit tests for match-anything/unreviewed patterns, missing or free-text system actors, admin events, and string or missing entity and user ids |
+| P2 | A populated upgrade failed: an undotted legacy action blocked 0003 | 0003's CHECKs are `NOT VALID`: enforced for every new row, while rows written earlier stay exactly as recorded (audit evidence is append-only) | `test_0003_upgrade_keeps_existing_audit_evidence`: five legacy rows that break each new rule survive the upgrade unchanged, the CHECKs are present but not validated, a new bad row is refused, and downgrade/upgrade still works |
+
+Local run: lint clean, pyright 0 errors, 126 unit / 108 DB passed.
+
 ## Consent centre (PR D, `feat/m1-consent`)
 
 Migration 0004_consent (DATABASE_SCHEMA §15), `backend/app/consent/` (purposes, notices,
