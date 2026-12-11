@@ -304,6 +304,65 @@ Mutation checks:
 | 2 | Registry accepts any field type | all 7 refused-field cases |
 | 3 | No action-format CHECK | all 8 malformed-action cases |
 
+## Consent centre (PR D, `feat/m1-consent`)
+
+Migration 0004_consent (DATABASE_SCHEMA §15), `backend/app/consent/` (purposes, notices,
+service), `GET/POST /v1/consents` and `GET /v1/consents/notices/{purpose}` (D-013). The
+local dev database was upgraded 0003 → 0004 with `make db-migrate`.
+
+The 14 English notices are **engineering drafts** (`status: draft`). Outside
+local/test/ci the API refuses to start until they are approved; Hindi is not written yet.
+
+| Check | Result |
+|---|---|
+| `make lint` | clean |
+| `make backend-typecheck` | 0 errors |
+| `make backend-test` | 150 passed (26 new consent rule tests) |
+| `make db-test-migrations` | 130 passed (28 new consent tests, and the 0004 downgrade restores 0003's catalog exactly) |
+| `make licence-check` | passed (no new dependencies) |
+| `make hooks-check` | passed |
+
+| Plan item | Tests |
+|---|---|
+| History can't be rewritten | `forma_app` appends and closes its own rows. It cannot change `granted`, `purpose`, `notice_version` or `granted_at`, delete, reopen or re-close a row, insert a closed row or another user's row, or see others' rows. One open row per purpose; notice-version format and close-after-decide CHECKs. Account deletion still cascades |
+| Supersede chain and audit | Grant, retry (no second row), withdraw (old row closed, new row, both audited with the record id and only purpose/notice/source metadata); a first refusal is `consent.declined` |
+| Notices | All 14 load and match their pinned hashes; an edited text, a missing purpose, duplicate versions, no English text and a bad status are refused; CRLF checkouts hash the same. Grants on a stale notice get 409 with the current version and write nothing (also inside a mixed batch) |
+| Dependencies | A dependent alone gets 422 `consent-dependency`; with its parent in the same batch it succeeds; granting a dependent while withdrawing its parent is refused; withdrawing a parent withdraws granted dependents, audited with `cascaded_from` |
+| Re-consent | A material notice makes `reconsent_required` true and `require_consent` false until the user grants the new version; a non-material one doesn't. `require_consent` also needs every parent purpose |
+| Source and validation | `voice` gets 422 `consent-source-not-allowed`; duplicate purposes, an empty batch, an unknown source and a non-boolean `granted` get 422; none writes a row |
+| Release gate | Draft notices refuse `staging`/`production` (including `create_app`), and are allowed in local/test/ci |
+| Access | No session: 401. Suspended, deleting and deleted accounts: 401 with nothing written. Another user's grants are invisible |
+| Concurrency | A grant and a withdrawal queued behind the per-user lock, in both orders, end with exactly one open row, matching the later request |
+
+Mutation checks (each applied to a clean tree; consent tests run; reverted):
+
+| # | Mutation | Failing tests |
+|---|---|---|
+| 1 | No per-user advisory lock | both race orders |
+| 2 | Parent withdrawal doesn't cascade | the API and unit cascade tests |
+| 3 | Grants skip the notice-version check | outdated-notice, material re-consent and the unit notice test |
+| 4 | UPDATE policy lets rows be reopened | `test_app_cannot_rewrite_consent_history` |
+| 5 | `require_consent` ignores parent purposes | `test_require_consent_checks_purpose_parents_and_notices` |
+| 6 | Drafts served in production | both deployed-environment tests and the `create_app` test |
+| 7 | `forma_app` keeps UPDATE/DELETE | `test_app_cannot_rewrite_consent_history` |
+
+Manual run under uvicorn (`local`, synthetic Apple key):
+
+| Step | Result |
+|---|---|
+| Sign-up | 200 |
+| `GET /v1/consents` | 200, 14 purposes, all null |
+| `GET /v1/consents/notices/memory` | 200, version `2026-12-11.1`, `draft` |
+| Grant memory, then retry | 200, 200; one row |
+| Stale notice | 409 `notice-outdated`, current version returned |
+| `transcript_retention` alone | 422 `consent-dependency`, requires `voice_processing` |
+| Grant calls + recording, withdraw calls | 200, 200; both now false |
+| Source `voice` | 422 `consent-source-not-allowed` |
+| Audit | `consent.granted` ×3, `consent.withdrawn:voip_calls`, `consent.withdrawn:call_recording` with `cascaded_from` |
+
+The log held 20 lines and contained none of the Apple `sub`, install ID, identity token,
+access token or user ID.
+
 ## Remaining scope
 
 Consent, the tool gateway, agent runtime, engines, agent evaluations and iOS tests are

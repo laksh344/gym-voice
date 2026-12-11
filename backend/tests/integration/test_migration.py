@@ -12,16 +12,19 @@ from alembic.config import Config
 pytestmark = pytest.mark.integration
 
 # 0001 shape recorded in MASTER_CONTEXT §11 when the DDL was reviewed; 0002 per §13;
-# 0003 per §14 (replaces one audit policy with two role-scoped ones).
+# 0003 per §14 (replaces one audit policy with two role-scoped ones);
 TABLES_0001, POLICIES_0001 = 63, 50
 TABLES_0002, POLICIES_0002 = 3, 11
 TABLES_0003, POLICIES_0003 = 0, 1
-EXPECTED_TABLES = TABLES_0001 + TABLES_0002 + TABLES_0003
-EXPECTED_POLICIES = POLICIES_0001 + POLICIES_0002 + POLICIES_0003
+# 0004 per §15 (replaces consent's generic owner policy with select/insert/close).
+TABLES_0004, POLICIES_0004 = 0, 2
+EXPECTED_TABLES = TABLES_0001 + TABLES_0002 + TABLES_0003 + TABLES_0004
+EXPECTED_POLICIES = POLICIES_0001 + POLICIES_0002 + POLICIES_0003 + POLICIES_0004
 # (revision, previous revision, tables added, policies added), in order.
 REVISIONS = [
     ("0002_auth", "0001_initial", TABLES_0002, POLICIES_0002),
     ("0003_audit", "0002_auth", TABLES_0003, POLICIES_0003),
+    ("0004_consent", "0003_audit", TABLES_0004, POLICIES_0004),
 ]
 # Tables with user_id that intentionally have custom (not owner-only, not forced) RLS.
 CUSTOM_RLS_TABLES = {"audit_events", "deletion_requests"}

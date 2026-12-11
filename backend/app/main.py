@@ -10,12 +10,14 @@ import httpx
 from fastapi import FastAPI
 
 from app.api.auth import router as auth_router
+from app.api.consent import router as consent_router
 from app.api.health import router as health_router
 from app.api.middleware import RequestContextMiddleware
 from app.api.problems import install_problem_handlers
 from app.auth.apple import AppleKeySource, JwksAppleKeys
 from app.auth.runtime import Clock, build_auth_runtime, utc_now
 from app.auth.tokens import load_auth_keys
+from app.consent.notices import NoticeRegistry, load_notices, require_servable
 from app.db import create_engine
 from app.log_config import configure_logging
 from app.settings import Settings, get_settings
@@ -26,14 +28,18 @@ def create_app(
     *,
     apple_keys: AppleKeySource | None = None,
     clock: Clock = utc_now,
+    notices: NoticeRegistry | None = None,
 ) -> FastAPI:
-    """``apple_keys`` and ``clock`` are injectable for tests and synthetic local runs.
+    """``apple_keys``, ``clock`` and ``notices`` are injectable for tests and synthetic runs.
 
-    Fails fast (AuthKeyError) when auth keys are missing outside local/test/ci.
+    Fails fast when auth keys are missing (AuthKeyError) or consent notices are still drafts
+    (NoticeError) outside local/test/ci.
     """
     settings = settings or get_settings()
     configure_logging(settings.log_level)
     keys = load_auth_keys(settings)
+    notices = notices or load_notices()
+    require_servable(notices, settings.env)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -56,8 +62,10 @@ def create_app(
         redoc_url=None,
         lifespan=lifespan,
     )
+    app.state.consent_notices = notices
     app.add_middleware(RequestContextMiddleware)
     install_problem_handlers(app)
     app.include_router(health_router)
     app.include_router(auth_router)
+    app.include_router(consent_router)
     return app

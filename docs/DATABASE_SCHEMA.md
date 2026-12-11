@@ -1319,3 +1319,45 @@ ALTER TABLE audit_events
   ADD CONSTRAINT audit_events_metadata_object CHECK (jsonb_typeof(metadata) = 'object'),
   ADD CONSTRAINT audit_events_metadata_size CHECK (octet_length(metadata::text) <= 2048);
 ```
+
+## 15. Migration 0004_consent — consent history the app cannot rewrite
+
+Implements D-013 (MASTER_CONTEXT §9) and FR-PRV-001/003. 0001's generic owner policy let
+`forma_app` update and delete consent records, so consent history could be rewritten.
+
+- **Supersede chain.** A purpose's current decision is its open row (`withdrawn_at IS NULL`,
+  at most one per purpose by `consent_one_open_per_purpose`). `granted_at` is when that
+  decision was made (yes or no) and `withdrawn_at` is when a later decision superseded it.
+  No row means never asked, which counts as not granted; every purpose defaults to off.
+- **`forma_app`** may read its own rows, insert open rows for its own user, and close an open
+  row by setting `withdrawn_at`, once. It cannot delete rows, change any other column, or
+  reopen a closed row. Account deletion still removes rows through the `users` foreign key.
+- **Notices.** `notice_version` names the versioned notice text the user saw
+  (`backend/app/consent/notices/`, hash-pinned); grants must name the current version.
+- **Dependencies** (`transcript_retention → voice_processing`, `call_recording → voip_calls`,
+  `physique_photos → cloud_image_processing`) are enforced in `app/consent`: a dependent
+  needs its parent, and withdrawing a parent withdraws its dependents in the same
+  transaction. Changes per user are serialized by a transaction-scoped advisory lock.
+
+```sql
+-- migration: 0004_consent
+-- =========================================================
+-- 0004_consent — consent records: append and close only
+-- =========================================================
+DROP POLICY consent_records_owner ON consent_records;
+CREATE POLICY consent_owner_select ON consent_records FOR SELECT TO forma_app
+  USING (user_id = app_current_user_id());
+CREATE POLICY consent_owner_insert ON consent_records FOR INSERT TO forma_app
+  WITH CHECK (user_id = app_current_user_id() AND withdrawn_at IS NULL);
+CREATE POLICY consent_owner_close ON consent_records FOR UPDATE TO forma_app
+  USING (user_id = app_current_user_id() AND withdrawn_at IS NULL)
+  WITH CHECK (user_id = app_current_user_id() AND withdrawn_at IS NOT NULL);
+REVOKE UPDATE, DELETE ON consent_records FROM forma_app;
+GRANT UPDATE (withdrawn_at) ON consent_records TO forma_app;
+
+ALTER TABLE consent_records
+  ADD CONSTRAINT consent_records_closed_after_decided
+    CHECK (withdrawn_at IS NULL OR withdrawn_at >= granted_at),
+  ADD CONSTRAINT consent_records_notice_version_format
+    CHECK (notice_version ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]+$');
+```

@@ -1,0 +1,142 @@
+{
+  "memory": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "229de8bcca3f996ee2c5ad76c874234ea03728643f938fc49ed9005fd0c7b918"
+      }
+    }
+  ],
+  "health_data": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "c6a2e73ba39d8a78ffb8e41e53b3cbb29b6cf6ee7b222988a658096dc6f8cb09"
+      }
+    }
+  ],
+  "voice_processing": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "d93f5ae3d068a38f13524244cabedc6f0ac5f09d08f6fb6c5896f0fe3bbc4866"
+      }
+    }
+  ],
+  "transcript_retention": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "03f3080cf594e9d2866d54d786ab0e6e8f550a833b2f56feaa3255e56a6564a9"
+      }
+    }
+  ],
+  "cloud_image_processing": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "6631eaa9bc028b3916bbfca0ea6177a15d24e3bc683a938cb5adab4e8dddbbc2"
+      }
+    }
+  ],
+  "physique_photos": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "3b1293bc454b6504ade43a2f436abce98b13748637c22dfc0971d145c579b1bb"
+      }
+    }
+  ],
+  "notifications": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "c65da7ad11a09c1cfce83215a6aaf858a81d71a163f1d7894658aa3ac131d309"
+      }
+    }
+  ],
+  "alarms": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "ec35c20323207d273893776f3c166b455c573c224b7091f57b9f2e9c13c7b8ed"
+      }
+    }
+  ],
+  "voip_calls": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "bc3914783a8d61d15a3977c284cfca3dadbe730e35b832520a9d1772ba1b2a61"
+      }
+    }
+  ],
+  "call_recording": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "5170a076089c430c26c4473387390fd6c5746ce1a6a0a9325b36b58a61631c1a"
+      }
+    }
+  ],
+  "healthkit": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "c2c96df897479ead5174e61dd8ac1d08c664b0feb90f5180f0a3cb6b4b8597c2"
+      }
+    }
+  ],
+  "calendar": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "c3f26cc2064e8b2a5ed9cb2efe4ccc28392fc4e58a65dcacfcbd244b68ab69b9"
+      }
+    }
+  ],
+  "model_improvement": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "413257160d7cb2a9d07d86faeee0e505f17deed30ee3fb3a417838f584bbb0f1"
+      }
+    }
+  ],
+  "ai_provider_sharing": [
+    {
+      "version": "2026-12-11.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "6046697fd3c52b4d541da9a6b8aadf1dc9818c298f436e7163045cdad01780c5"
+      }
+    }
+  ]
+}

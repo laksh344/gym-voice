@@ -4,9 +4,18 @@ Keep all events in this file so a reviewer can see, in one place, everything the
 can hold. Adding an event: subclass ``AuditEvent``; fields are checked on definition.
 """
 
+from typing import Annotated
+
+from pydantic import Field
+
 from app.audit.base import AuditEvent, actors
+from app.consent.notices import VERSION_PATTERN
+from app.consent.purposes import Purpose, Source
 
 SESSION_FAMILY = "auth_session_family"
+CONSENT_RECORD = "consent_record"
+
+NoticeVersion = Annotated[str, Field(pattern=VERSION_PATTERN)]
 
 
 class AuthUserCreated(AuditEvent):
@@ -41,3 +50,38 @@ class AuthRevokeAll(AuditEvent):
     actor_types = actors("user")
 
     sessions_revoked: int
+
+
+class ConsentGranted(AuditEvent):
+    action = "consent.granted"
+    actor_types = actors("user")
+    entity_type = CONSENT_RECORD
+
+    purpose: Purpose
+    notice_version: NoticeVersion
+    source: Source
+
+
+class ConsentDeclined(AuditEvent):
+    """A first answer of no (nothing was granted before)."""
+
+    action = "consent.declined"
+    actor_types = actors("user")
+    entity_type = CONSENT_RECORD
+
+    purpose: Purpose
+    notice_version: NoticeVersion
+    source: Source
+
+
+class ConsentWithdrawn(AuditEvent):
+    """A grant taken back; ``cascaded_from`` names the parent purpose when withdrawn with it."""
+
+    action = "consent.withdrawn"
+    actor_types = actors("user")
+    entity_type = CONSENT_RECORD
+
+    purpose: Purpose
+    notice_version: NoticeVersion
+    source: Source
+    cascaded_from: Purpose | None = None

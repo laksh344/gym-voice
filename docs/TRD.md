@@ -91,7 +91,7 @@ Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2 (async) or psycopg 3, Alembic, P
 - Rate limits per user and per IP; stricter for auth, voice session creation, food scans.
 
 ### 4.4 Key endpoints (R1)
-`POST /v1/auth/apple` · `GET /v1/me/context` · `POST /v1/chat/messages` (SSE stream) · `POST /v1/voice/sessions` (returns LiveKit token, room, limits) · `POST /v1/sync/mutations` · `GET /v1/train/today` · `POST /v1/train/sets` · `GET /v1/memory?category=` · `PATCH /v1/memory/{id}` · `DELETE /v1/memory/{id}` · `GET /v1/decisions/{id}` · `POST /v1/approvals/{id}:decide` · `GET/POST /v1/responsibilities` · `POST /v1/food/logs` · `GET /v1/food/search` · `POST /v1/consents` · `POST /v1/privacy/export` · `DELETE /v1/account`.
+`POST /v1/auth/apple` · `GET /v1/me/context` · `POST /v1/chat/messages` (SSE stream) · `POST /v1/voice/sessions` (returns LiveKit token, room, limits) · `POST /v1/sync/mutations` · `GET /v1/train/today` · `POST /v1/train/sets` · `GET /v1/memory?category=` · `PATCH /v1/memory/{id}` · `DELETE /v1/memory/{id}` · `GET /v1/decisions/{id}` · `POST /v1/approvals/{id}:decide` · `GET/POST /v1/responsibilities` · `POST /v1/food/logs` · `GET /v1/food/search` · `GET/POST /v1/consents` · `GET /v1/consents/notices/{purpose}` · `POST /v1/privacy/export` · `DELETE /v1/account`.
 
 ### 4.5 Data residency
 Primary data in India region (Mumbai). LLM/voice providers may process outside India; disclose in privacy notice, minimize payloads, prefer providers with no-training defaults and retention controls (SECURITY §6). DPDP permits cross-border transfer subject to government restrictions [VERIFY before launch].

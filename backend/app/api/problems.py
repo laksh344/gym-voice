@@ -75,12 +75,14 @@ class ProblemError(Exception):
         slug: str,
         detail: str | None = None,
         headers: Mapping[str, str] | None = None,
+        extensions: Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__(slug)
         self.status = status
         self.slug = slug
         self.detail = detail
         self.headers = headers
+        self.extensions = dict(extensions or {})
 
 
 def problem_response(
@@ -112,7 +114,9 @@ def problem_response(
 
 async def _problem_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ProblemError)
-    return problem_response(exc.status, exc.slug, exc.detail, request, exc.headers)
+    return problem_response(
+        exc.status, exc.slug, exc.detail, request, exc.headers, **exc.extensions
+    )
 
 
 async def _http_error(request: Request, exc: Exception) -> JSONResponse:

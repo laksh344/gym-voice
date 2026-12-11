@@ -160,6 +160,17 @@ The endpoints are `POST /v1/auth/apple`, `/v1/auth/refresh`, `/v1/auth/logout` a
   against a throwaway database, as `forma_api`. The race tests hold the session row lock
   from a third connection so each interleaving is exercised deterministically.
 
+## Consent notices
+
+Notices live in `backend/app/consent/notices/<purpose>/<version>.<locale>.md`, listed in
+`notices/registry.json` oldest first, each with `status` (`draft`/`approved`), `material`
+and the SHA-256 of each locale's text (UTF-8, LF line endings). A pinned text can't change:
+`load_notices` refuses a mismatch, so publish a new version instead (`YYYY-MM-DD.N`). Mark a
+version `material` when users must consent again. Outside `local`/`test`/`ci` the app refuses
+to start while any current notice is `draft`, so approving the texts is a release step.
+Features check consent with `require_consent(conn, user_id, registry, *purposes)` inside
+their user transaction.
+
 ## Audit events
 
 Write audit rows only through `app.audit.record(conn, event, ...)` inside the request's
