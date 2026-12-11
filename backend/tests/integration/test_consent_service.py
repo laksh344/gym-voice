@@ -353,9 +353,13 @@ async def test_a_transaction_that_started_earlier_can_still_withdraw(
             assert isinstance(outcome, Applied), outcome
     finally:
         await second.dispose()
-    grant, withdrawal = await rows(consent_dsn, account.user_id)
-    assert grant["withdrawn_at"] == withdrawal["granted_at"] >= grant["granted_at"]
-    assert withdrawal["withdrawn_at"] is None and not withdrawal["granted"]
+    [grant] = [r for r in await rows(consent_dsn, account.user_id) if r["granted"]]
+    [withdrawal] = [r for r in await rows(consent_dsn, account.user_id) if not r["granted"]]
+    assert grant["withdrawn_at"] == withdrawal["granted_at"]
+    assert withdrawal["withdrawn_at"] is None
+    # Stamped when it was actually decided (after the grant committed), not at this
+    # transaction's start and not merely clamped up to the grant's time.
+    assert withdrawal["granted_at"] > grant["granted_at"]
 
 
 # --------------------------------------------------------------- races
