@@ -25,8 +25,6 @@ from app import audit
 from app.auth.tokens import derive_refresh_token, idempotency_key_hash, token_hash
 from app.db import auth_transaction, user_transaction
 
-_SYSTEM_ACTOR = "auth"
-
 
 @dataclass(frozen=True)
 class Issued:
@@ -173,9 +171,8 @@ async def _revoke_for_reuse(
         conn,
         audit.events.AuthRefreshReuseDetected(generation_presented=presented),
         actor_type="system",
-        actor_id=_SYSTEM_ACTOR,
         user_id=user_id,
-        entity_id=str(family_id),
+        entity_id=family_id,
     )
     return Reused()
 
@@ -226,7 +223,6 @@ async def sign_in(
                     conn,
                     audit.events.AuthUserCreated(),
                     actor_type="system",
-                    actor_id=_SYSTEM_ACTOR,
                     user_id=_uuid(user["id"]),
                 )
         user_id = _uuid(user["id"])
@@ -308,9 +304,8 @@ async def sign_in(
             conn,
             audit.events.AuthSignedIn(new_user=new_user),
             actor_type="user",
-            actor_id=str(user_id),
             user_id=user_id,
-            entity_id=str(family_id),
+            entity_id=family_id,
         )
         return Issued(
             user_id=user_id,
@@ -511,9 +506,8 @@ async def logout(
             conn,
             audit.events.AuthLogout(),
             actor_type="user",
-            actor_id=str(user_id),
             user_id=user_id,
-            entity_id=str(session_id),
+            entity_id=session_id,
         )
         return Revoked(sessions=1)
 
@@ -560,7 +554,6 @@ async def revoke_all(
             conn,
             audit.events.AuthRevokeAll(sessions_revoked=len(ids)),
             actor_type="user",
-            actor_id=str(user_id),
             user_id=user_id,
         )
         return Revoked(sessions=len(ids))

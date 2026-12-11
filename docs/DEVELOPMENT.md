@@ -166,7 +166,10 @@ Write audit rows only through `app.audit.record(conn, event, ...)` inside the re
 transaction. Each action is a class in `backend/app/audit/events.py`; its fields are the
 metadata. Defining a field as a plain `str`, a dict, a list or a nested model fails at import
 (`AuditEventError`), because free text is where PII leaks in. Use an enum, `Literal`, `bool`,
-`int`, `UUID`, or a `str` with a `pattern`. The database rejects rows for another user
+`int`, `UUID`, or a `str` whose `pattern` is one of the reviewed formats in
+`backend/app/audit/formats.py` (adding a format is a privacy review). `record` takes no
+actor id: user events use the user's id and system events their class's `system_actor`.
+Entity ids must be UUIDs. The database rejects rows for another user
 (`forma_app`) and non-`auth.*` actions (`forma_auth`); see DATABASE_SCHEMA §14.
 
 ## VS Code and Claude Code

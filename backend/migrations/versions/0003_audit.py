@@ -26,7 +26,9 @@ DOWNGRADE_SQL = """
 ALTER TABLE audit_events
   DROP CONSTRAINT IF EXISTS audit_events_action_format,
   DROP CONSTRAINT IF EXISTS audit_events_metadata_object,
-  DROP CONSTRAINT IF EXISTS audit_events_metadata_size;
+  DROP CONSTRAINT IF EXISTS audit_events_metadata_size,
+  DROP CONSTRAINT IF EXISTS audit_events_actor_id_format,
+  DROP CONSTRAINT IF EXISTS audit_events_entity_id_format;
 DROP POLICY IF EXISTS audit_app_insert ON audit_events;
 DROP POLICY IF EXISTS audit_auth_insert ON audit_events;
 CREATE POLICY audit_insert_only ON audit_events FOR INSERT WITH CHECK (true);

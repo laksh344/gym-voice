@@ -314,3 +314,60 @@ def test_downgrade_keeps_cluster_roles_and_other_databases_working(
             await conn.close()
 
     assert asyncio.run(use_first_database()) >= 0
+
+
+LEGACY_AUDIT = [
+    # (action, actor_id, entity_id, metadata): valid under 0001/0002, not under 0003's checks.
+    ("legacy", None, None, "{}"),
+    ("test.ran", "synthetic.person@example.invalid", None, "{}"),
+    ("test.ran", None, "not-a-uuid", "{}"),
+    ("test.ran", None, None, "[]"),
+    ("test.ran", None, None, '{"k": "' + "x" * 2100 + '"}'),
+]
+
+
+def test_0003_upgrade_keeps_existing_audit_evidence(
+    make_database: Callable[[], str], alembic_config_for: Callable[[str], Config]
+) -> None:
+    """Rows written before 0003 survive the upgrade unchanged; new rows must pass the checks."""
+    dsn = make_database()
+    cfg = alembic_config_for(dsn)
+    command.upgrade(cfg, "0002_auth")
+    for action, actor_id, entity_id, metadata in LEGACY_AUDIT:
+        _execute(
+            dsn,
+            "INSERT INTO audit_events (actor_type, action, actor_id, entity_id, metadata)"
+            f" VALUES ('system', '{action}', {_lit(actor_id)}, {_lit(entity_id)}, '{metadata}')",
+        )
+    sql = "SELECT action, actor_id, entity_id, metadata::text AS m FROM audit_events ORDER BY id"
+    before = [tuple(r) for r in asyncio.run(_fetch(dsn, sql))]
+
+    command.upgrade(cfg, "0003_audit")
+    assert [tuple(r) for r in asyncio.run(_fetch(dsn, sql))] == before
+    checks = asyncio.run(
+        _fetch(
+            dsn,
+            "SELECT conname, convalidated FROM pg_constraint"
+            " WHERE conrelid = 'audit_events'::regclass AND contype = 'c' ORDER BY 1",
+        )
+    )
+    added = {
+        "audit_events_action_format",
+        "audit_events_actor_id_format",
+        "audit_events_entity_id_format",
+        "audit_events_metadata_object",
+        "audit_events_metadata_size",
+    }
+    assert {r["conname"] for r in checks} >= added
+    assert not any(r["convalidated"] for r in checks if r["conname"] in added)
+    with pytest.raises(asyncpg.CheckViolationError):
+        _execute(dsn, "INSERT INTO audit_events (actor_type, action) VALUES ('system', 'legacy')")
+
+    # The round trip still works with the legacy rows in place.
+    command.downgrade(cfg, "0002_auth")
+    command.upgrade(cfg, "head")
+    assert len(asyncio.run(_fetch(dsn, sql))) == len(LEGACY_AUDIT)
+
+
+def _lit(value: str | None) -> str:
+    return "NULL" if value is None else f"'{value}'"

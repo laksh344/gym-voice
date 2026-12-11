@@ -12,6 +12,7 @@ SESSION_FAMILY = "auth_session_family"
 class AuthUserCreated(AuditEvent):
     action = "auth.user_created"
     actor_types = actors("system")
+    system_actor = "auth"
 
 
 class AuthSignedIn(AuditEvent):
@@ -25,6 +26,7 @@ class AuthSignedIn(AuditEvent):
 class AuthRefreshReuseDetected(AuditEvent):
     action = "auth.refresh_reuse_detected"
     actor_types = actors("system")
+    system_actor = "auth"
     entity_type = SESSION_FAMILY
 
     generation_presented: int
