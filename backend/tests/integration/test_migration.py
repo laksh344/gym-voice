@@ -2,12 +2,18 @@
 
 import asyncio
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
+from uuid import uuid4
 
 import asyncpg
 import pytest
 from alembic import command
 from alembic.config import Config
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from app.consent import service
+from app.db import user_transaction
 
 pytestmark = pytest.mark.integration
 
@@ -16,8 +22,9 @@ pytestmark = pytest.mark.integration
 TABLES_0001, POLICIES_0001 = 63, 50
 TABLES_0002, POLICIES_0002 = 3, 11
 TABLES_0003, POLICIES_0003 = 0, 1
-# 0004 per §15 (replaces consent's generic owner policy with select/insert/close).
-TABLES_0004, POLICIES_0004 = 0, 2
+# 0004 per §15 (replaces consent's generic owner policy with select/insert/close; adds
+# consent_notice_versions and idempotency_records with two owner policies).
+TABLES_0004, POLICIES_0004 = 2, 4
 EXPECTED_TABLES = TABLES_0001 + TABLES_0002 + TABLES_0003 + TABLES_0004
 EXPECTED_POLICIES = POLICIES_0001 + POLICIES_0002 + POLICIES_0003 + POLICIES_0004
 # (revision, previous revision, tables added, policies added), in order.
@@ -66,7 +73,8 @@ def _owned_functions(dsn: str) -> set[str]:
             dsn,
             "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
             " WHERE n.nspname = 'public'"
-            " AND p.proname IN ('app_current_user_id', 'set_updated_at', 'forbid_mutation')",
+            " AND p.proname IN ('app_current_user_id', 'set_updated_at', 'forbid_mutation',"
+            " 'consent_notice_versions_immutable')",
         )
     )
     return {row["proname"] for row in rows}
@@ -80,7 +88,12 @@ def test_upgrade_downgrade_upgrade_round_trip(
 
     command.upgrade(cfg, "head")
     assert _count_tables(dsn) == EXPECTED_TABLES
-    assert _owned_functions(dsn) == {"app_current_user_id", "set_updated_at", "forbid_mutation"}
+    assert _owned_functions(dsn) == {
+        "app_current_user_id",
+        "set_updated_at",
+        "forbid_mutation",
+        "consent_notice_versions_immutable",
+    }
 
     command.downgrade(cfg, "base")
     assert _count_tables(dsn) == 0
@@ -374,3 +387,124 @@ def test_0003_upgrade_keeps_existing_audit_evidence(
 
 def _lit(value: str | None) -> str:
     return "NULL" if value is None else f"'{value}'"
+
+
+LEGACY_CONSENT = [
+    # (purpose, granted, notice_version, source, closed): valid under 0001, not under 0004.
+    ("memory", True, "v1", "voice", False),  # open grant on an unversioned notice
+    ("calendar", True, "v1", "settings", True),  # closed before it was decided (clock step)
+    ("health_data", False, "", "onboarding", False),  # open refusal with an empty version
+]
+
+
+def test_0004_upgrade_keeps_existing_consent_evidence(
+    make_database: Callable[[], str],
+    alembic_config_for: Callable[[str], Config],
+    publish_notices_to: Callable[..., Any],
+    as_api_login: Callable[[str], str],
+) -> None:
+    """Consent rows from before 0004 survive unchanged, count as needing consent again, and
+    can be superseded by new decisions."""
+    dsn = make_database()
+    cfg = alembic_config_for(dsn)
+    command.upgrade(cfg, "0003_audit")
+    users = asyncio.run(
+        _fetch(
+            dsn,
+            "INSERT INTO users (apple_sub, adult_declared_at)"
+            " VALUES ('synthetic-sub-legacy', now()) RETURNING id",
+        )
+    )
+    user = users[0]["id"]
+    family = asyncio.run(
+        _fetch(
+            dsn,
+            "INSERT INTO auth_session_families (user_id, install_id)"
+            " VALUES ($1, gen_random_uuid()) RETURNING id",
+            user,
+        )
+    )[0]["id"]
+    for purpose, granted, notice, source, closed in LEGACY_CONSENT:
+        asyncio.run(
+            _fetch(
+                dsn,
+                "INSERT INTO consent_records"
+                " (user_id, purpose, granted, notice_version, source, granted_at, withdrawn_at)"
+                " VALUES ($1, $2, $3, $4, $5, now(),"
+                " CASE WHEN $6 THEN now() - interval '1 minute' END)",
+                user,
+                purpose,
+                granted,
+                notice,
+                source,
+                closed,
+            )
+        )
+    sql = (
+        "SELECT id, purpose, granted, notice_version, source, granted_at, withdrawn_at"
+        " FROM consent_records ORDER BY purpose"
+    )
+    before = [tuple(r) for r in asyncio.run(_fetch(dsn, sql))]
+
+    command.upgrade(cfg, "0004_consent")
+    assert [tuple(r) for r in asyncio.run(_fetch(dsn, sql))] == before
+    checks = asyncio.run(
+        _fetch(
+            dsn,
+            "SELECT conname, convalidated FROM pg_constraint"
+            " WHERE conrelid = 'consent_records'::regclass AND conname = ANY($1)",
+            ["consent_records_closed_after_decided", "consent_records_notice_version_format"],
+        )
+    )
+    assert len(checks) == 2 and not any(r["convalidated"] for r in checks)
+    publish_notices_to(dsn)
+
+    api = as_api_login(dsn).replace("postgresql://", "postgresql+asyncpg://", 1)
+    asyncio.run(_legacy_consent_is_superseded(api, user, family))
+
+    history = asyncio.run(
+        _fetch(
+            dsn,
+            "SELECT purpose, granted, notice_version, withdrawn_at IS NULL AS open"
+            " FROM consent_records WHERE purpose = 'memory' ORDER BY granted_at",
+        )
+    )
+    assert [tuple(r) for r in history] == [
+        ("memory", True, "v1", False),
+        ("memory", True, "2026-12-11.1", True),
+    ]
+    command.downgrade(cfg, "0003_audit")
+    command.upgrade(cfg, "head")
+    assert len(asyncio.run(_fetch(dsn, sql))) == len(LEGACY_CONSENT) + 2
+
+
+async def _legacy_consent_is_superseded(url: str, user: Any, family: Any) -> None:
+    def render(outcome: service.Decided) -> tuple[int, dict[str, Any]]:
+        return (200 if isinstance(outcome, service.Applied) else 422), {}
+
+    engine = create_async_engine(url)
+    try:
+        states = {s.purpose: s for s in await service.list_states(engine, user)}
+        assert states["memory"].granted is True and states["memory"].reconsent_required
+        assert states["calendar"].granted is None
+        assert states["health_data"].granted is False
+        async with user_transaction(engine, user) as conn:
+            assert not await service.require_consent(conn, user, "memory")
+
+        outcome = await service.apply_decisions(
+            engine,
+            user_id=user,
+            session_id=family,
+            source="settings",
+            decisions=[
+                service.Decision("memory", True, "2026-12-11.1"),
+                service.Decision("health_data", True, "2026-12-11.1"),
+            ],
+            idempotency=service.Idempotency(uuid4(), bytes(32), timedelta(hours=48)),
+            render=render,
+        )
+        assert isinstance(outcome, service.Applied), outcome
+        async with user_transaction(engine, user) as conn:
+            assert await service.require_consent(conn, user, "memory", "health_data")
+    finally:
+        await engine.dispose()

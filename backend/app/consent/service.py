@@ -2,17 +2,33 @@
 
 A purpose's current decision is its open row (``withdrawn_at IS NULL``); no row means it was
 never asked, which counts as not granted. A change closes the open row and inserts the new
-decision, so history is never edited or deleted. Each user's changes are serialized by a
-transaction-scoped advisory lock. Timestamps come from the database clock.
+decision, so history is never edited or deleted.
 
-``plan_changes`` is pure (no I/O) so the dependency and notice rules are unit-testable;
-``apply_decisions`` locks, reads, plans, writes and audits in one transaction.
+One consent change is one transaction, in this order:
+
+1. Re-authorize: lock the user row and the calling session ``FOR SHARE`` and require both
+   active, so a suspension, logout or revocation either commits first (the change is
+   refused) or waits until the change commits.
+2. Take the user's consent advisory lock exclusively.
+3. Look up the ``Idempotency-Key``: same body within the window -> replay the stored reply;
+   different body or expired -> refuse. A delayed retry never re-applies an old decision.
+4. Read the published notice catalog and the open rows, then take one database timestamp.
+5. Plan (pure), write, audit, and store the reply under the key.
+
+Locking contract for features (``require_consent``): call it inside the same transaction as
+the protected write. It takes the same advisory lock *shared* and holds it to commit, so a
+withdrawal waits for protected writes in flight, and protected writes that start after a
+withdrawal see it. External side effects (push, calls, data sent to a provider) cannot be
+rolled back: check consent in a short transaction immediately before dispatching, at every
+dispatch (never cache it). A withdrawal that commits after that check cannot recall an
+action already dispatched.
 """
 
 import hashlib
-from collections.abc import Iterable, Sequence
+import json
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
@@ -20,9 +36,12 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app import audit
-from app.consent.notices import NoticeRegistry
+from app.consent.notices import NoticeCatalog
+from app.consent.publish import published_catalog
 from app.consent.purposes import PURPOSES, Purpose, Source, ancestors
 from app.db import user_transaction
+
+OPERATION = "consent.change"
 
 
 @dataclass(frozen=True)
@@ -37,6 +56,7 @@ class ConsentState:
     purpose: Purpose
     granted: bool | None
     notice_version: str | None
+    current_notice_version: str | None
     decided_at: datetime | None
     source: str | None
     reconsent_required: bool
@@ -48,6 +68,17 @@ class Change:
     kind: Literal["granted", "declined", "withdrawn"]
     notice_version: str
     cascaded_from: Purpose | None = None
+
+
+@dataclass(frozen=True)
+class Current:
+    """The open row's decision for one purpose."""
+
+    granted: bool
+    notice_version: str
+
+
+# --- outcomes ---
 
 
 @dataclass(frozen=True)
@@ -68,25 +99,58 @@ class NoticeOutdated:
 
 
 @dataclass(frozen=True)
+class NoticeUnpublished:
+    """No notice version is published for this purpose yet (a deploy step is missing)."""
+
+    purpose: Purpose
+
+
+@dataclass(frozen=True)
 class DependencyMissing:
     purpose: Purpose
     requires: Purpose
 
 
-PlanError = DuplicatePurpose | NoticeOutdated | DependencyMissing
-ApplyOutcome = Applied | PlanError
+@dataclass(frozen=True)
+class SessionInactive:
+    """The session or account stopped being active before the change could commit."""
 
 
 @dataclass(frozen=True)
-class Current:
-    """The open row's decision for one purpose."""
+class Replayed:
+    status: int
+    body: dict[str, Any]
 
-    granted: bool
-    notice_version: str
+
+@dataclass(frozen=True)
+class IdempotencyKeyReused:
+    """The key was used for a different request."""
+
+
+@dataclass(frozen=True)
+class IdempotencyKeyExpired:
+    """The key's replay window has passed; it is never re-executed."""
+
+
+PlanError = DuplicatePurpose | NoticeOutdated | NoticeUnpublished | DependencyMissing
+Decided = Applied | PlanError
+ApplyOutcome = Decided | SessionInactive | Replayed | IdempotencyKeyReused | IdempotencyKeyExpired
+# Turns a decided outcome into the HTTP reply (status, JSON body) to return and store.
+Render = Callable[[Decided], tuple[int, dict[str, Any]]]
+
+
+@dataclass(frozen=True)
+class Idempotency:
+    key: UUID
+    request_sha256: bytes
+    window: timedelta
+
+
+# --- planning (pure) ---
 
 
 def plan_changes(
-    registry: NoticeRegistry, current: dict[Purpose, Current], decisions: Sequence[Decision]
+    catalog: NoticeCatalog, current: dict[Purpose, Current], decisions: Sequence[Decision]
 ) -> list[Change] | PlanError:
     """Decide which rows to write. Re-sending the current state yields no change."""
     requested: dict[Purpose, bool] = {}
@@ -94,34 +158,50 @@ def plan_changes(
         if decision.purpose in requested:
             return DuplicatePurpose(decision.purpose)
         requested[decision.purpose] = decision.granted
-        notice = registry.current(decision.purpose).version
-        if decision.granted and decision.notice_version != notice:
-            return NoticeOutdated(decision.purpose, notice)
+        notice = catalog.current(decision.purpose)
+        if notice is None:
+            return NoticeUnpublished(decision.purpose)
+        if decision.granted and decision.notice_version != notice.version:
+            return NoticeOutdated(decision.purpose, notice.version)
 
     final: dict[Purpose, bool] = {p: c.granted for p, c in current.items()}
     final.update(requested)
 
+    def effective(purpose: Purpose) -> bool:
+        """Granted after this batch, with a notice that still counts."""
+        if not final.get(purpose):
+            return False
+        if requested.get(purpose):
+            return True  # granted now, on the current notice
+        before = current.get(purpose)
+        return before is not None and not catalog.reconsent_required(purpose, before.notice_version)
+
     cascaded: dict[Purpose, Purpose] = {}
     for purpose in PURPOSES:
-        if not final.get(purpose):
-            continue
-        missing: Purpose | None = next((a for a in ancestors(purpose) if not final.get(a)), None)
-        if missing is None:
-            continue
         if requested.get(purpose):
-            return DependencyMissing(purpose, missing)
-        final[purpose] = False
-        cascaded[purpose] = missing
+            missing: Purpose | None = next(
+                (a for a in ancestors(purpose) if not effective(a)), None
+            )
+            if missing is not None:
+                return DependencyMissing(purpose, missing)
+        elif final.get(purpose):
+            # A parent switched off takes its granted dependents with it.
+            gone: Purpose | None = next((a for a in ancestors(purpose) if not final.get(a)), None)
+            if gone is not None:
+                final[purpose] = False
+                cascaded[purpose] = gone
 
     changes: list[Change] = []
     for purpose in PURPOSES:
         if purpose not in requested and purpose not in cascaded:
             continue
         granted = final[purpose]
-        notice = registry.current(purpose).version
+        notice = catalog.current(purpose)
         before = current.get(purpose)
+        if notice is None:  # only reachable for a cascaded purpose
+            return NoticeUnpublished(purpose)
         if before is not None and before.granted == granted:
-            if not granted or before.notice_version == notice:
+            if not granted or before.notice_version == notice.version:
                 continue
         if granted:
             kind: Literal["granted", "declined", "withdrawn"] = "granted"
@@ -129,11 +209,14 @@ def plan_changes(
             kind = "withdrawn"
         else:
             kind = "declined"
-        changes.append(Change(purpose, kind, notice, cascaded.get(purpose)))
+        changes.append(Change(purpose, kind, notice.version, cascaded.get(purpose)))
     return changes
 
 
-def _consent_lock_key(user_id: UUID) -> int:
+# --- database ---
+
+
+def consent_lock_key(user_id: UUID) -> int:
     digest = hashlib.sha256(b"forma:consent:" + user_id.bytes).digest()
     return int.from_bytes(digest[:8], "big", signed=True)
 
@@ -153,12 +236,14 @@ async def _open_rows(
     return {row["purpose"]: row for row in rows}
 
 
-def _states(registry: NoticeRegistry, rows: dict[Purpose, RowMapping]) -> list[ConsentState]:
+def _states(catalog: NoticeCatalog, rows: dict[Purpose, RowMapping]) -> list[ConsentState]:
     states: list[ConsentState] = []
     for purpose in PURPOSES:
+        notice = catalog.current(purpose)
+        current_version = notice.version if notice else None
         row = rows.get(purpose)
         if row is None:
-            states.append(ConsentState(purpose, None, None, None, None, False))
+            states.append(ConsentState(purpose, None, None, current_version, None, None, False))
             continue
         granted = bool(row["granted"])
         states.append(
@@ -166,60 +251,169 @@ def _states(registry: NoticeRegistry, rows: dict[Purpose, RowMapping]) -> list[C
                 purpose=purpose,
                 granted=granted,
                 notice_version=row["notice_version"],
+                current_notice_version=current_version,
                 decided_at=row["granted_at"],
                 source=row["source"],
                 reconsent_required=granted
-                and registry.reconsent_required(purpose, row["notice_version"]),
+                and catalog.reconsent_required(purpose, row["notice_version"]),
             )
         )
     return states
 
 
-async def list_states(
-    engine: AsyncEngine, user_id: UUID, registry: NoticeRegistry
-) -> list[ConsentState]:
+async def list_states(engine: AsyncEngine, user_id: UUID) -> list[ConsentState]:
     async with user_transaction(engine, user_id) as conn:
-        return _states(registry, await _open_rows(conn, user_id))
+        return _states(await published_catalog(conn), await _open_rows(conn, user_id))
+
+
+async def _authorized(conn: AsyncConnection, user_id: UUID, session_id: UUID) -> bool:
+    """Lock the account and the calling session for the rest of the transaction."""
+    account = (
+        await conn.execute(
+            text("SELECT status FROM users WHERE id = :uid FOR SHARE"), {"uid": user_id}
+        )
+    ).scalar_one_or_none()
+    if account != "active":
+        return False
+    # RLS shows forma_app only its own active sessions under FOR SHARE.
+    session = (
+        await conn.execute(
+            text("SELECT status FROM auth_session_families WHERE id = :sid FOR SHARE"),
+            {"sid": session_id},
+        )
+    ).scalar_one_or_none()
+    return session == "active"
 
 
 async def apply_decisions(
     engine: AsyncEngine,
-    user_id: UUID,
-    registry: NoticeRegistry,
     *,
+    user_id: UUID,
+    session_id: UUID,
     source: Source,
     decisions: Sequence[Decision],
+    idempotency: Idempotency,
+    render: Render,
 ) -> ApplyOutcome:
-    """Apply a batch atomically: every decision is written, or none (a plan error)."""
+    """Apply a batch atomically: every decision is written, or none."""
     async with user_transaction(engine, user_id) as conn:
-        await conn.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"), {"key": _consent_lock_key(user_id)}
+        return await apply_decisions_in(
+            conn,
+            user_id=user_id,
+            session_id=session_id,
+            source=source,
+            decisions=decisions,
+            idempotency=idempotency,
+            render=render,
         )
-        rows = await _open_rows(conn, user_id)
-        current: dict[Purpose, Current] = {
-            p: Current(bool(r["granted"]), str(r["notice_version"])) for p, r in rows.items()
-        }
-        planned = plan_changes(registry, current, decisions)
-        if not isinstance(planned, list):
-            return planned
-        for change in planned:
-            await _write(conn, user_id, source, change)
-        return Applied(_states(registry, await _open_rows(conn, user_id)), planned)
 
 
-async def _write(conn: AsyncConnection, user_id: UUID, source: Source, change: Change) -> None:
+async def apply_decisions_in(
+    conn: AsyncConnection,
+    *,
+    user_id: UUID,
+    session_id: UUID,
+    source: Source,
+    decisions: Sequence[Decision],
+    idempotency: Idempotency,
+    render: Render,
+) -> ApplyOutcome:
+    """``apply_decisions`` inside the caller's user transaction (see the module docstring)."""
+    if not await _authorized(conn, user_id, session_id):
+        return SessionInactive()
     await conn.execute(
-        text(
-            "UPDATE consent_records SET withdrawn_at = now()"
-            " WHERE user_id = :uid AND purpose = :purpose AND withdrawn_at IS NULL"
-        ),
-        {"uid": user_id, "purpose": change.purpose},
+        text("SELECT pg_advisory_xact_lock(:key)"), {"key": consent_lock_key(user_id)}
     )
-    record_id = (
+    stored = (
+        (
+            await conn.execute(
+                text(
+                    "SELECT operation, request_sha256, response_status, response_body,"
+                    " created_at FROM idempotency_records"
+                    " WHERE user_id = :uid AND idempotency_key = :key"
+                ),
+                {"uid": user_id, "key": idempotency.key},
+            )
+        )
+        .mappings()
+        .first()
+    )
+    catalog = await published_catalog(conn)
+    rows = await _open_rows(conn, user_id)
+    now: datetime = (await conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
+
+    if stored is not None:
+        if stored["operation"] != OPERATION or bytes(stored["request_sha256"]) != (
+            idempotency.request_sha256
+        ):
+            return IdempotencyKeyReused()
+        if now - stored["created_at"] > idempotency.window:
+            return IdempotencyKeyExpired()
+        body = stored["response_body"]
+        return Replayed(int(stored["response_status"]), _json_object(body))
+
+    current: dict[Purpose, Current] = {
+        p: Current(bool(r["granted"]), str(r["notice_version"])) for p, r in rows.items()
+    }
+    planned = plan_changes(catalog, current, decisions)
+    outcome: Decided
+    if isinstance(planned, list):
+        for change in planned:
+            await _write(conn, user_id, source, change, now)
+        outcome = Applied(_states(catalog, await _open_rows(conn, user_id)), planned)
+    else:
+        outcome = planned
+
+    status, reply = render(outcome)
+    if status < 500:  # a server-side gap (e.g. unpublished notice) may be retried later
         await conn.execute(
             text(
-                "INSERT INTO consent_records (user_id, purpose, granted, notice_version, source)"
-                " VALUES (:uid, :purpose, :granted, :notice, :source) RETURNING id"
+                "INSERT INTO idempotency_records (user_id, idempotency_key, operation,"
+                " request_sha256, response_status, response_body, created_at)"
+                " VALUES (:uid, :key, :operation, :sha, :status, CAST(:body AS jsonb), :now)"
+            ),
+            {
+                "uid": user_id,
+                "key": idempotency.key,
+                "operation": OPERATION,
+                "sha": idempotency.request_sha256,
+                "status": status,
+                "body": _dumps(reply),
+                "now": now,
+            },
+        )
+    return outcome
+
+
+def _dumps(value: dict[str, Any]) -> str:
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+def _json_object(value: Any) -> dict[str, Any]:
+    loaded: Any = json.loads(value) if isinstance(value, str) else value
+    if not isinstance(loaded, dict):
+        raise ValueError("stored idempotent reply is not an object")
+    return dict(loaded)  # pyright: ignore[reportUnknownArgumentType]
+
+
+async def _write(
+    conn: AsyncConnection, user_id: UUID, source: Source, change: Change, now: datetime
+) -> None:
+    # One timestamp, taken under the lock after reading state; a close never predates the
+    # row's own decision even if the database clock stepped back.
+    await conn.execute(
+        text(
+            "UPDATE consent_records SET withdrawn_at = GREATEST(:now, granted_at)"
+            " WHERE user_id = :uid AND purpose = :purpose AND withdrawn_at IS NULL"
+        ),
+        {"uid": user_id, "purpose": change.purpose, "now": now},
+    )
+    record_id: UUID = (
+        await conn.execute(
+            text(
+                "INSERT INTO consent_records"
+                " (user_id, purpose, granted, notice_version, source, granted_at)"
+                " VALUES (:uid, :purpose, :granted, :notice, :source, :now) RETURNING id"
             ),
             {
                 "uid": user_id,
@@ -227,6 +421,7 @@ async def _write(conn: AsyncConnection, user_id: UUID, source: Source, change: C
                 "granted": change.kind == "granted",
                 "notice": change.notice_version,
                 "source": source,
+                "now": now,
             },
         )
     ).scalar_one()
@@ -246,32 +441,28 @@ async def _write(conn: AsyncConnection, user_id: UUID, source: Source, change: C
             source=source,
             cascaded_from=change.cascaded_from,
         )
-    await audit.record(
-        conn,
-        event,
-        user_id=user_id,
-        actor_type="user",
-        actor_id=str(user_id),
-        entity_id=str(record_id),
-    )
+    await audit.record(conn, event, user_id=user_id, actor_type="user", entity_id=record_id)
 
 
-async def require_consent(
-    conn: AsyncConnection, user_id: UUID, registry: NoticeRegistry, *purposes: Purpose
-) -> bool:
+async def require_consent(conn: AsyncConnection, user_id: UUID, *purposes: Purpose) -> bool:
     """The single exact-match consent check for features (no embeddings, no LLM).
 
-    True only if every purpose, and every purpose it depends on, has a current grant whose
-    notice is still covered (no later material notice). Run inside a user transaction.
+    True only if every purpose, and every purpose it depends on, has a current grant on a
+    published notice that still counts. Call it inside the transaction that does the
+    protected write: it holds the user's consent lock shared until commit (module docstring).
     """
+    await conn.execute(
+        text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": consent_lock_key(user_id)}
+    )
     needed: set[Purpose] = set(purposes)
     for purpose in purposes:
         needed.update(ancestors(purpose))
+    catalog = await published_catalog(conn)
     rows = await _open_rows(conn, user_id, sorted(needed))
     for purpose in needed:
         row = rows.get(purpose)
         if row is None or not row["granted"]:
             return False
-        if registry.reconsent_required(purpose, row["notice_version"]):
+        if catalog.reconsent_required(purpose, row["notice_version"]):
             return False
     return True

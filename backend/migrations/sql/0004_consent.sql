@@ -2,7 +2,7 @@
 -- Do not edit; change the doc and regenerate.
 -- migration: 0004_consent
 -- =========================================================
--- 0004_consent — consent records: append and close only
+-- 0004_consent — consent records: append and close only; published notices; idempotency
 -- =========================================================
 DROP POLICY consent_records_owner ON consent_records;
 CREATE POLICY consent_owner_select ON consent_records FOR SELECT TO forma_app
@@ -15,8 +15,48 @@ CREATE POLICY consent_owner_close ON consent_records FOR UPDATE TO forma_app
 REVOKE UPDATE, DELETE ON consent_records FROM forma_app;
 GRANT UPDATE (withdrawn_at) ON consent_records TO forma_app;
 
+-- NOT VALID: new and changed rows only; rows from before 0004 are kept as recorded.
 ALTER TABLE consent_records
   ADD CONSTRAINT consent_records_closed_after_decided
-    CHECK (withdrawn_at IS NULL OR withdrawn_at >= granted_at),
+    CHECK (withdrawn_at IS NULL OR withdrawn_at >= granted_at) NOT VALID,
   ADD CONSTRAINT consent_records_notice_version_format
-    CHECK (notice_version ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]+$');
+    CHECK (withdrawn_at IS NOT NULL
+           OR notice_version ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]{1,4}$') NOT VALID;
+
+-- Published consent notices: owner-written, immutable, read by the API.
+CREATE TABLE consent_notice_versions (
+  purpose       text NOT NULL CHECK (purpose IN ('memory','health_data','voice_processing','transcript_retention',
+                  'cloud_image_processing','physique_photos','notifications','alarms','voip_calls','call_recording',
+                  'healthkit','calendar','model_improvement','ai_provider_sharing')),
+  version       text NOT NULL CHECK (version ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]{1,4}$'),
+  status        text NOT NULL CHECK (status IN ('draft','approved')),
+  material      boolean NOT NULL,
+  text_sha256   jsonb NOT NULL CHECK (jsonb_typeof(text_sha256) = 'object' AND text_sha256 ? 'en'),
+  published_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (purpose, version)
+);
+CREATE OR REPLACE FUNCTION consent_notice_versions_immutable() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'published consent notices are immutable; publish a new version'; END $$;
+CREATE TRIGGER consent_notice_versions_immutable BEFORE UPDATE OR DELETE ON consent_notice_versions
+  FOR EACH ROW EXECUTE FUNCTION consent_notice_versions_immutable();
+GRANT SELECT ON consent_notice_versions TO forma_app;
+
+-- Idempotent replies for user writes (TRD §4.3), stored with the change they describe.
+CREATE TABLE idempotency_records (
+  user_id          uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  idempotency_key  uuid NOT NULL,
+  operation        text NOT NULL CHECK (operation IN ('consent.change')),
+  request_sha256   bytea NOT NULL CHECK (length(request_sha256) = 32),
+  response_status  smallint NOT NULL CHECK (response_status BETWEEN 200 AND 599),
+  response_body    jsonb NOT NULL,
+  created_at       timestamptz NOT NULL,
+  PRIMARY KEY (user_id, idempotency_key)
+);
+ALTER TABLE idempotency_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE idempotency_records FORCE ROW LEVEL SECURITY;
+CREATE POLICY idempotency_owner_select ON idempotency_records FOR SELECT TO forma_app
+  USING (user_id = app_current_user_id());
+CREATE POLICY idempotency_owner_insert ON idempotency_records FOR INSERT TO forma_app
+  WITH CHECK (user_id = app_current_user_id());
+GRANT SELECT, INSERT ON idempotency_records TO forma_app;

@@ -1,4 +1,4 @@
-"""0004_consent: consent records the app can append and close, never rewrite.
+"""0004_consent: append/close-only consent records, published notices, idempotency.
 
 The SQL lives in ``migrations/sql/0004_consent.sql``, generated from DATABASE_SCHEMA.md §15.
 
@@ -21,9 +21,11 @@ depends_on: str | Sequence[str] | None = None
 
 SQL_FILE = Path(__file__).resolve().parents[1] / "sql" / "0004_consent.sql"
 
-# Restores 0003's catalog exactly (0001's generic owner policy and grants);
+# Restores 0003's catalog exactly (0001's generic consent policy and grants);
 # test_migration.py compares catalog snapshots.
 DOWNGRADE_SQL = """
+DROP TABLE IF EXISTS idempotency_records, consent_notice_versions RESTRICT;
+DROP FUNCTION IF EXISTS consent_notice_versions_immutable();
 ALTER TABLE consent_records
   DROP CONSTRAINT IF EXISTS consent_records_closed_after_decided,
   DROP CONSTRAINT IF EXISTS consent_records_notice_version_format;

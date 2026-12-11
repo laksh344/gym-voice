@@ -130,3 +130,50 @@ async def test_account_deletion_still_removes_consent_rows(conn: asyncpg.Connect
     await conn.execute("RESET ROLE")
     await conn.execute("DELETE FROM users WHERE id = $1", user)
     assert await conn.fetchval("SELECT count(*) FROM consent_records WHERE user_id = $1", user) == 0
+
+
+IDEMPOTENCY_INSERT = (
+    "INSERT INTO idempotency_records (user_id, idempotency_key, operation, request_sha256,"
+    " response_status, response_body, created_at)"
+    " VALUES ($1, gen_random_uuid(), 'consent.change', $2, 200, '{}', now())"
+)
+
+
+async def test_app_reads_but_never_writes_published_notices(conn: asyncpg.Connection) -> None:
+    user = await new_user(conn)
+    await as_app(conn, user)
+    await conn.fetch("SELECT purpose, version FROM consent_notice_versions")
+    for sql in (
+        "INSERT INTO consent_notice_versions (purpose, version, status, material, text_sha256)"
+        " VALUES ('memory', '2030-01-01.1', 'approved', false, '{\"en\": \"x\"}')",
+        "UPDATE consent_notice_versions SET material = true",
+        "DELETE FROM consent_notice_versions",
+    ):
+        message = await expect_error(conn, INSUFFICIENT_PRIVILEGE, sql)
+        assert "permission denied" in message
+
+
+async def test_idempotency_replies_are_private_and_append_only(conn: asyncpg.Connection) -> None:
+    user, other = await new_user(conn), await new_user(conn)
+    await as_app(conn, other)
+    await conn.execute(IDEMPOTENCY_INSERT, other, bytes(32))
+    await as_app(conn, user)
+    await conn.execute(IDEMPOTENCY_INSERT, user, bytes(32))
+    assert await conn.fetchval("SELECT count(*) FROM idempotency_records") == 1
+
+    message = await expect_error(conn, INSUFFICIENT_PRIVILEGE, IDEMPOTENCY_INSERT, other, bytes(32))
+    assert "row-level security policy" in message
+    for sql in (
+        "UPDATE idempotency_records SET response_status = 500",
+        "DELETE FROM idempotency_records",
+    ):
+        message = await expect_error(conn, INSUFFICIENT_PRIVILEGE, sql)
+        assert "permission denied" in message
+    await expect_error(conn, CHECK_VIOLATION, IDEMPOTENCY_INSERT, user, b"short")
+
+    await conn.execute("RESET ROLE")
+    await conn.execute("DELETE FROM users WHERE id = $1", user)
+    assert (
+        await conn.fetchval("SELECT count(*) FROM idempotency_records WHERE user_id = $1", user)
+        == 0
+    )

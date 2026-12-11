@@ -115,6 +115,45 @@ def migrated_dsn(make_database: Callable[[], str]) -> str:
     return dsn
 
 
+def publish_notices_sync(dsn: str, registry: Any = None, env: str = "test") -> list[Any]:
+    """Publish consent notice versions as the owner, the way `make db-notices` does."""
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.consent.notices import load_notices
+    from app.consent.publish import publish_notices
+
+    async def run() -> list[Any]:
+        engine = create_async_engine(dsn.replace("postgresql://", "postgresql+asyncpg://", 1))
+        try:
+            async with engine.begin() as conn:
+                return await publish_notices(conn, registry or load_notices(), env)
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(run())
+
+
+@pytest.fixture(scope="session")
+def publish_notices_to() -> Callable[..., list[Any]]:
+    return publish_notices_sync
+
+
+@pytest.fixture(scope="session")
+def consent_dsn(migrated_dsn: str) -> str:
+    """The shared database with the shipped consent notices published (idempotent)."""
+    publish_notices_sync(migrated_dsn)
+    return migrated_dsn
+
+
+@pytest.fixture
+def fresh_consent_dsn(make_database: Callable[[], str]) -> str:
+    """A database of its own, for tests that publish synthetic notice versions."""
+    dsn = make_database()
+    command.upgrade(alembic_config(dsn), "head")
+    publish_notices_sync(dsn)
+    return dsn
+
+
 @pytest.fixture(scope="session")
 def owner_role(admin_dsn: str) -> str:
     """The account tests administer with, read from the server rather than assumed."""

@@ -12,9 +12,11 @@ from pydantic import SecretStr
 from app.consent import service
 from app.consent.notices import (
     NOTICE_DIR,
+    NoticeCatalog,
     NoticeError,
     NoticeRegistry,
     NoticeVersion,
+    catalog_from_rows,
     load_notices,
     require_servable,
     text_sha256,
@@ -86,9 +88,11 @@ def test_model_improvement_is_not_a_dependency_or_default() -> None:
 def test_shipped_notices_load_and_match_their_pinned_hashes() -> None:
     registry = load_notices()
     for purpose in PURPOSES:
-        text = registry.text(purpose, "en")
+        current = registry.current(purpose)
+        assert current is not None
+        text = registry.text(purpose, current.version, "en")
         assert text and text.startswith("# ")
-        assert text_sha256(text) == registry.current(purpose).sha256["en"]
+        assert text_sha256(text) == current.sha256["en"]
 
 
 def test_edited_notice_text_is_refused(tmp_path: Path) -> None:
@@ -105,7 +109,7 @@ def test_crlf_checkouts_hash_the_same(tmp_path: Path) -> None:
     shutil.copytree(NOTICE_DIR, copy)
     target = copy / "memory" / f"{V1}.en.md"
     target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
-    assert load_notices(copy).text("memory", "en") == load_notices().text("memory", "en")
+    assert load_notices(copy).text("memory", V1, "en") == load_notices().text("memory", V1, "en")
 
 
 @pytest.mark.parametrize(
@@ -163,10 +167,12 @@ def test_app_refuses_to_start_in_production_with_draft_notices(
 
 def test_reconsent_needed_only_after_a_material_notice() -> None:
     registry = registry_with(memory=[version(V2, material=False), version(V3, material=True)])
-    assert registry.current("memory").version == V3
+    current = registry.current("memory")
+    assert current is not None and current.version == V3
     assert registry.reconsent_required("memory", V1)  # V3 is material
     assert not registry.reconsent_required("memory", V3)
     assert registry.reconsent_required("memory", "2020-01-01.1")  # unknown version
+    assert registry.reconsent_required("memory", "v1")  # legacy, never published
     minor = registry_with(memory=[version(V2, material=False)])
     assert not minor.reconsent_required("memory", V1)
 
@@ -225,6 +231,57 @@ def test_dependent_needs_its_parent() -> None:
     assert plan_changes(REG, current, conflicting) == (
         service.DependencyMissing("transcript_retention", "voice_processing")
     )
+
+
+def test_dependent_needs_a_parent_that_still_counts() -> None:
+    # Review P2: a parent granted on a notice superseded by a material change is not
+    # effective consent, so it cannot carry a new dependent grant.
+    catalog = registry_with(voice_processing=[version(V2, material=True)])
+    current = {"voice_processing": cur(True, V1)}
+    dependent = [Decision("transcript_retention", True, V1)]
+    assert plan_changes(catalog, current, dependent) == (
+        service.DependencyMissing("transcript_retention", "voice_processing")
+    )
+    # Renewing the parent in the same batch is enough.
+    renewed = [*dependent, Decision("voice_processing", True, V2)]
+    assert plan_changes(catalog, current, renewed) == [
+        Change("voice_processing", "granted", V2),
+        Change("transcript_retention", "granted", V1),
+    ]
+    # A minor change keeps the parent effective.
+    minor = registry_with(voice_processing=[version(V2, material=False)])
+    assert plan_changes(minor, current, dependent) == [
+        Change("transcript_retention", "granted", V1)
+    ]
+    # A legacy parent on an unpublished version doesn't count either.
+    legacy = {"voice_processing": cur(True, "v1")}
+    assert plan_changes(REG, legacy, dependent) == (
+        service.DependencyMissing("transcript_retention", "voice_processing")
+    )
+
+
+def test_unpublished_purposes_cannot_be_decided() -> None:
+    versions = dict(REG.versions)
+    del versions["memory"]
+    catalog = NoticeCatalog(versions)
+    for decision in (Decision("memory", True, V1), Decision("memory", False)):
+        assert plan_changes(catalog, {}, [decision]) == service.NoticeUnpublished("memory")
+
+
+def test_catalog_rows_are_parsed_and_ordered() -> None:
+    hashes = {"en": "0" * 64}
+    catalog = catalog_from_rows(
+        [
+            ("memory", "2026-12-11.10", "approved", True, json.dumps(hashes)),
+            ("memory", V1, "draft", False, hashes),
+            ("memory", "2026-12-11.2", "approved", False, hashes),
+        ]
+    )
+    assert [v.version for v in catalog.versions["memory"]] == [V1, "2026-12-11.2", "2026-12-11.10"]
+    assert catalog.reconsent_required("memory", V1)
+    assert catalog.current("calendar") is None
+    with pytest.raises(ValueError):
+        catalog_from_rows([("not_a_purpose", V1, "draft", False, hashes)])
 
 
 def test_withdrawing_a_parent_withdraws_its_dependents() -> None:

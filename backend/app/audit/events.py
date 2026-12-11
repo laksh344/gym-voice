@@ -9,13 +9,13 @@ from typing import Annotated
 from pydantic import Field
 
 from app.audit.base import AuditEvent, actors
-from app.consent.notices import VERSION_PATTERN
+from app.audit.formats import NOTICE_VERSION
 from app.consent.purposes import Purpose, Source
 
 SESSION_FAMILY = "auth_session_family"
 CONSENT_RECORD = "consent_record"
 
-NoticeVersion = Annotated[str, Field(pattern=VERSION_PATTERN)]
+NoticeVersion = Annotated[str, Field(pattern=NOTICE_VERSION)]
 
 
 class AuthUserCreated(AuditEvent):

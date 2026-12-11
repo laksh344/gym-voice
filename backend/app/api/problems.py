@@ -85,14 +85,8 @@ class ProblemError(Exception):
         self.extensions = dict(extensions or {})
 
 
-def problem_response(
-    status: int,
-    slug: str | None = None,
-    detail: str | None = None,
-    request: Request | None = None,
-    headers: Mapping[str, str] | None = None,
-    **extensions: Any,
-) -> JSONResponse:
+def problem_body(status: int, slug: str | None = None, detail: str | None = None) -> dict[str, Any]:
+    """The request-independent part of a problem document (type, title, status, detail)."""
     slug = slug or _STATUS_SLUGS.get(status, "error")
     body: dict[str, Any] = {
         "type": _TYPE_PREFIX + slug,
@@ -101,6 +95,18 @@ def problem_response(
     }
     if detail:
         body["detail"] = detail
+    return body
+
+
+def problem_response(
+    status: int,
+    slug: str | None = None,
+    detail: str | None = None,
+    request: Request | None = None,
+    headers: Mapping[str, str] | None = None,
+    **extensions: Any,
+) -> JSONResponse:
+    body = problem_body(status, slug, detail)
     if request is not None:
         body["instance"] = request.url.path
         request_id = getattr(request.state, "request_id", None)
