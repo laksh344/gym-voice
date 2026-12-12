@@ -12,7 +12,7 @@
 | C1 Public/catalogue | exercises, food items, licensed art | Postgres catalogue, CDN | indefinite |
 | C2 Account | Apple `sub`, relay email, device tokens, subscription | Postgres | life of account + 30 days |
 | C3 Personal fitness | goals, plans, set logs, meal logs, schedule, preferences, memory facts | Postgres (RLS), device (SwiftData) | until user deletes |
-| C4 Health-sensitive | weight, body measurements, physique photos, body scans, HealthKit data, discomfort reports, recovery data, allergies | Postgres/object storage, encrypted, stricter access; device file protection `complete` | photos/scans: user's choice (default: delete source photos after processing); others until user deletes |
+| C4 Health-sensitive | weight, body measurements, physique photos, body scans, HealthKit data, discomfort reports, recovery data, allergies | Postgres/object storage, encrypted, stricter access; device file protection `complete` | photos/scans: user's choice (default: delete source photos after processing); others until user deletes. Data held under a consent purpose is erased when that consent is withdrawn (§7, D-016) |
 | C5 Voice & transcripts | live audio, transcripts, summaries | Audio: never stored by default; transcripts: Postgres with `expires_at` | transcripts 30 days default (user: 0/30/365) |
 | C6 Telemetry | metrics, traces, crash logs | Observability vendor (scrubbed) | 30–90 days |
 | C7 Audit | audit_events (pseudonymous) | Postgres, append-only | 24 months |
@@ -98,6 +98,7 @@ All processors listed in the privacy notice with purpose and location. Cross-bor
 | Delete a memory fact | Tombstone fact (value nulled), delete embeddings, regenerate summaries quoting it, purge caches, audit event | ≤ 24 h |
 | Delete transcripts | Delete `conversation_messages` in scope; keep structured logs the user created | ≤ 24 h |
 | Delete photos/scans | Delete objects + DB keys; meshes removed | ≤ 24 h |
+| Withdraw consent for a purpose (D-016) | Stop use immediately; offer an export first; erase the data held under that purpose (`memory`: facts, revisions, embeddings, summaries; `health_data`: health details including safety constraints; `transcript_retention`: transcripts, keeping structured logs; `physique_photos`: photos on server and in the app; `cloud_image_processing`: pending food photos); request erasure from processors that hold it; dependents withdrawn with their parent are erased the same way; backups expire per rotation (≤ 35 days). Operational data (plans, logs, schedule) is not under a consent purpose and is kept | ≤ 24 h |
 | Delete account | Mark `deleting`; revoke tokens; cancel jobs/contacts; delete user-owned rows (cascade) and objects; request deletion from processors where they hold data; keep pseudonymous audit + minimal billing records required by law; backups expire per backup rotation (≤ 35 days) | ≤ 30 days |
 | Export | JSON + CSV of profile, memory, training, nutrition, physique metadata (photos as files), decisions | ≤ 72 h |
 
@@ -121,7 +122,7 @@ All processors listed in the privacy notice with purpose and location. Cross-bor
 | DPDP Act 2023 + Rules 2025 | Rules notified 2025-11-13; consent-manager rule from Nov 2026; core obligations (notice, consent, security safeguards, breach notification, retention/erasure, grievance) apply from 2027-05-13 (V-13). Build to them from R1. | Design ready; counsel sign-off R2 |
 | SPDI Rules 2011 (IT Act s.43A) | Continue until DPDP's full commencement; health and physiological information treated as sensitive personal data → written consent, privacy policy, reasonable security practices [VERIFY] | R1 |
 | Children | Adults only; under-18 declaration blocks account (avoids DPDP verifiable parental consent requirements) | R1 |
-| Consent | Itemized purposes, plain language, English + Hindi, withdrawable as easily as given. Implemented in M1 (D-013, §4); English notices are engineering drafts awaiting founder/legal approval, Hindi pending | R1 |
+| Consent | Itemized purposes, plain language, English + Hindi, withdrawable as easily as given. Implemented in M1 (D-013, §4); English notices are engineering drafts awaiting founder/legal approval, Hindi pending. Withdrawal erases the purpose's data (D-016), following DPDP s.8(7) as summarised in secondary sources [VERIFY with counsel, including which data may lawfully be kept as operational] | R1 |
 | Breach response | Incident runbook; notify affected users and the Data Protection Board per DPDP once in force; CERT-In incident reporting within 6 hours and 180-day log retention in India per CERT-In 2022 directions [VERIFY applicability] | R1 |
 | Grievance | Named contact, in-app grievance flow, response timelines per Rules | R2 |
 | TRAI | No PSTN/A2P calling until counsel review (V-12) | R4 |

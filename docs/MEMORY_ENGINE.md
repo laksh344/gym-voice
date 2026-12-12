@@ -116,7 +116,7 @@ Every decision record stores the fact IDs it used (`coach_decisions.memory_fact_
 |---|---|---|
 | Delete one fact | Fact + revisions → tombstone (no value), embedding deleted, summaries regenerated if they quote it, caches invalidated | ≤ 24 h |
 | Delete category | Same, batched | ≤ 24 h |
-| Disable memory | Stop writes; retrieval limited to safety constraints and operational data; offer to delete existing | Immediate |
+| Disable memory (withdraw `memory` consent) | Stop writes immediately; erase memory facts, revisions, embeddings and summaries (D-016), after offering an export. Retrieval is then limited to operational data (plans, logs, schedule) and, while `health_data` consent stands, safety constraints | Stop: immediate; erase ≤ 24 h |
 | Delete account | Full erasure workflow (SECURITY §7) | ≤ 30 days |
 
 Derived memories that depended solely on deleted facts are deleted with them (`evidence_event_ids` / `derived_from_fact_ids` links).

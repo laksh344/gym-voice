@@ -7,6 +7,14 @@
       "sha256": {
         "en": "229de8bcca3f996ee2c5ad76c874234ea03728643f938fc49ed9005fd0c7b918"
       }
+    },
+    {
+      "version": "2026-12-12.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "ce843e2577e44ab993487a53ddec83ce18cf94a4d8aa63140d7fcc216c3c16c8"
+      }
     }
   ],
   "health_data": [
@@ -16,6 +24,14 @@
       "material": true,
       "sha256": {
         "en": "c6a2e73ba39d8a78ffb8e41e53b3cbb29b6cf6ee7b222988a658096dc6f8cb09"
+      }
+    },
+    {
+      "version": "2026-12-12.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "7aec4810391a6918647ef5af01fc6acad2f823fca6cb396d4406777e5bfae24c"
       }
     }
   ],
@@ -27,6 +43,14 @@
       "sha256": {
         "en": "d93f5ae3d068a38f13524244cabedc6f0ac5f09d08f6fb6c5896f0fe3bbc4866"
       }
+    },
+    {
+      "version": "2026-12-12.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "4f0d4bb5b263b5bb9c87b0f9e3f85779a6a8ea9215e2c0ed21176f8fad9399a1"
+      }
     }
   ],
   "transcript_retention": [
@@ -36,6 +60,14 @@
       "material": true,
       "sha256": {
         "en": "03f3080cf594e9d2866d54d786ab0e6e8f550a833b2f56feaa3255e56a6564a9"
+      }
+    },
+    {
+      "version": "2026-12-12.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "4adfe7fe11e7afbb19a1b57bf496cba8eca47bc6b8e6d78199ced86bb39ee07c"
       }
     }
   ],
@@ -47,6 +79,14 @@
       "sha256": {
         "en": "6631eaa9bc028b3916bbfca0ea6177a15d24e3bc683a938cb5adab4e8dddbbc2"
       }
+    },
+    {
+      "version": "2026-12-12.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "ca6d72a603d4485d5bbed6fdb043383f9cfcf7ac180582628a282f8e837cca9e"
+      }
     }
   ],
   "physique_photos": [
@@ -56,6 +96,14 @@
       "material": true,
       "sha256": {
         "en": "3b1293bc454b6504ade43a2f436abce98b13748637c22dfc0971d145c579b1bb"
+      }
+    },
+    {
+      "version": "2026-12-12.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "722c040fcc55cedee5d5e622aa9f4866602577f0f9ebb1494943e5b851270cfb"
       }
     }
   ],

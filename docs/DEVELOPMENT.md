@@ -207,6 +207,12 @@ until commit, so a withdrawal waits for that write, and later writes see the wit
 External side effects (a push, a call, data sent to a provider) can't be rolled back. Check
 consent in a short transaction right before each dispatch, and never cache the result.
 
+**Withdrawal erases** (D-016). A feature that stores data under a consent purpose must
+erase that data within 24 hours of the purpose being withdrawn, including when it is
+withdrawn because its parent was, and ask any processor holding it to erase it too. Offer an
+export first. SECURITY §7 lists what each purpose covers; plans, logs and schedule are not
+consent data and are kept.
+
 ## Audit events
 
 Write audit rows only through `app.audit.record(conn, event, ...)` inside the request's
