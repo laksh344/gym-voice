@@ -129,3 +129,17 @@ forma-platform/
 ## 8. Commit & PR conventions
 
 Conventional commits (`feat(trainer): double progression increments by gym profile`), small PRs (< 400 lines diff where possible), one concern per PR, screenshots for UI, eval results for agent changes.
+
+---
+
+## 9. Public repository and CI
+
+This repository is **public**. Everything committed, including history, PR text and CI logs, is visible to anyone.
+
+- **Nothing secret in git, ever:** no API keys, tokens, passwords, `.env` files, personal paths or emails, or Apple signing material (`*.p12`, `*.mobileprovision`, `*.cer`, `*.key`, `*.p8`). `.gitignore` blocks these; don't override it. If a secret is ever committed, stop: it must be rotated and scrubbed from history, not just deleted in a new commit.
+- **Credentials live in GitHub Actions Secrets** (`${{ secrets.* }}`), including future signing keys. Never hard-code them in code or workflow YAML, and never echo them in logs.
+- **No `LICENSE` file** unless the founder asks for one (the default is all rights reserved).
+- **macOS CI uses only standard, free GitHub-hosted runners** (`macos-26` or `macos-latest`). Never use `-large` or `-xlarge` runner labels: they are billed even on public repositories.
+- **macOS workflows run only when needed:** trigger on `workflow_dispatch`, and on `push`/`pull_request` with `paths:` filtered strictly to Swift/iOS files, so unrelated commits don't start macOS builds.
+- **Every macOS workflow has a `concurrency` block with `cancel-in-progress: true`**, so rapid pushes cancel superseded runs.
+- **Keep core logic out of SwiftUI and Apple-only frameworks** where practical, so non-UI logic stays modular and testable.

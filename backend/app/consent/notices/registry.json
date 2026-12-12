@@ -87,6 +87,14 @@
       "sha256": {
         "en": "bc3914783a8d61d15a3977c284cfca3dadbe730e35b832520a9d1772ba1b2a61"
       }
+    },
+    {
+      "version": "2026-12-12.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "b2d358cf0e6e7a7e5234793c97c5ae878ed3d7d0663f9753a209c0339961a116"
+      }
     }
   ],
   "call_recording": [
@@ -136,6 +144,14 @@
       "material": true,
       "sha256": {
         "en": "6046697fd3c52b4d541da9a6b8aadf1dc9818c298f436e7163045cdad01780c5"
+      }
+    },
+    {
+      "version": "2026-12-12.1",
+      "status": "draft",
+      "material": true,
+      "sha256": {
+        "en": "6716b05f972ae3eb23f097a13f3e12ad1fe6a7175263b353d4a523108862d50c"
       }
     }
   ]
