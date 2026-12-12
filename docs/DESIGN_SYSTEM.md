@@ -32,7 +32,7 @@
 | accentMint | #34C759 | Positive status fills |
 | accentCoral | #F4846F | Fat fills, gentle warning fills |
 
-### 2.2 Text-safe variants [PROPOSED, CH-08]
+### 2.2 Text-safe variants [APPROVED — D-015, CH-08]
 Measured WCAG contrast (computed 2026-12-08):
 
 | Pair | Ratio | Verdict |
@@ -47,14 +47,21 @@ Measured WCAG contrast (computed 2026-12-08):
 | accentCoral on white | 2.51 | Fails — never text |
 | inkPrimary on accentSaffron | 11.60 | AAA (black text on saffron chip OK) |
 
-New tokens (text and thin strokes on light surfaces):
-| Token | Hex | Ratio on white |
-|---|---|---|
-| inkAzure | #1F6FD1 | 4.94 |
-| inkSaffron | #8A6100 | 5.54 |
-| inkMint | #1E7F3B | 5.06 |
-| inkCoral | #B9452F | 5.31 |
-| inkTertiary | #5B6270 | 6.13 (use instead of inkSecondary on surfaceMuted) |
+New tokens (text and thin strokes on light surfaces). WCAG contrast against each light background, recomputed 2026-12-12 (WCAG 2.2 relative luminance):
+
+| Token | Hex | surfaceCard `#FFFFFF` | canvasPrimary `#F7F7F9` | surfaceMuted `#ECEEF2` |
+|---|---|---:|---:|---:|
+| inkAzure | #1F6FD1 | 4.94 | 4.62 | **4.25 — fails** |
+| inkSaffron | #8A6100 | 5.54 | 5.18 | 4.77 |
+| inkMint | #1E7F3B | 5.06 | 4.72 | **4.35 — fails** |
+| inkCoral | #B9452F | 5.31 | 4.96 | 4.57 |
+| inkTertiary | #5B6270 | 6.13 | 5.73 | 5.28 |
+
+Usage restrictions (part of the CH-08 approval):
+- Normal-size text needs at least 4.5:1 (WCAG 2.2 SC 1.4.3). All five tokens pass on `surfaceCard` and `canvasPrimary`.
+- **Never use `inkAzure` or `inkMint` for normal-size text on `surfaceMuted`.** Use `inkPrimary` or `inkTertiary` there (`inkSecondary` also fails on `surfaceMuted`, 4.16).
+- These ratios hold only for opaque colours on exactly these backgrounds. Any opacity, blending, material or other background needs its own contrast check before use.
+- The design-system package must test every permitted foreground/background pair against these thresholds, so a token or background change that breaks a pair fails CI.
 
 Rules: accent fills (rings, bars, dots) always paired with a text label or icon; macro rings use ≥ 4 pt strokes; never use colour alone for state.
 
