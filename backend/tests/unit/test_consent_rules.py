@@ -286,13 +286,14 @@ def test_catalog_rows_are_parsed_and_ordered() -> None:
 
 def test_withdrawing_a_parent_withdraws_its_dependents() -> None:
     current = {"voip_calls": cur(True), "call_recording": cur(True), "memory": cur(True)}
+    calls = REG.versions["voip_calls"][-1].version  # a withdrawal records the current notice
     assert plan_changes(REG, current, [Decision("voip_calls", False)]) == [
-        Change("voip_calls", "withdrawn", V1),
+        Change("voip_calls", "withdrawn", calls),
         Change("call_recording", "withdrawn", V1, cascaded_from="voip_calls"),
     ]
     # A dependent that was never granted is left alone.
     assert plan_changes(REG, {"voip_calls": cur(True)}, [Decision("voip_calls", False)]) == [
-        Change("voip_calls", "withdrawn", V1)
+        Change("voip_calls", "withdrawn", calls)
     ]
 
 

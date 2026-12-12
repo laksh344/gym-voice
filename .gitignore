@@ -15,6 +15,13 @@ __pycache__/
 *.key
 *.p12
 *.p8
+*.pfx
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.jks
+*.keystore
+secrets/
 *.sqlite*
 dist/
 build/
@@ -27,3 +34,8 @@ xcuserdata/
 *.xcresult/
 reports/
 Forma-docs-pack.zip
+
+# Local editor and agent settings
+.vscode/
+.idea/
+.claude/settings.local.json

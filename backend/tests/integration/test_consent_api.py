@@ -32,6 +32,8 @@ from app.settings import Settings
 pytestmark = pytest.mark.integration
 
 V1, V2 = "2026-12-11.1", "2026-12-20.1"
+# Each purpose's current shipped version (most are V1; corrected drafts are newer).
+CURRENT = {purpose: load_notices().versions[purpose][-1].version for purpose in PURPOSES}
 
 
 def query(dsn: str, sql: str, *args: Any) -> list[asyncpg.Record]:
@@ -187,7 +189,8 @@ def test_everything_starts_off(http: TestClient, sign_in: Callable[..., Client])
     assert list(states) == list(PURPOSES)
     for item in states.values():
         assert item["granted"] is None and item["decided_at"] is None
-        assert item["current_notice_version"] == V1 and not item["reconsent_required"]
+        assert item["current_notice_version"] == CURRENT[item["purpose"]]
+        assert not item["reconsent_required"]
         assert item["group"]
     assert states["transcript_retention"]["depends_on"] == "voice_processing"
     assert states["memory"]["depends_on"] is None
@@ -467,7 +470,10 @@ def test_withdrawing_a_parent_withdraws_its_dependents(
     http: TestClient, sign_in: Callable[..., Client], consent_dsn: str
 ) -> None:
     client = sign_in(http)
-    assert client.decide(("voip_calls", True, V1), ("call_recording", True, V1)).status_code == 200
+    calls = CURRENT["voip_calls"]
+    assert (
+        client.decide(("voip_calls", True, calls), ("call_recording", True, V1)).status_code == 200
+    )
     response = client.decide(("voip_calls", False, None))
     assert response.status_code == 200
     states = {i["purpose"]: i for i in response.json()["purposes"]}
@@ -479,7 +485,7 @@ def test_withdrawing_a_parent_withdraws_its_dependents(
         for e in consent_audit(consent_dsn, client.user_id)
         if e["action"] == "consent.withdrawn"
     ]
-    assert {"purpose": "voip_calls", "notice_version": V1, "source": "settings"} in withdrawn
+    assert {"purpose": "voip_calls", "notice_version": calls, "source": "settings"} in withdrawn
     assert {
         "purpose": "call_recording",
         "notice_version": V1,

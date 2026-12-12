@@ -129,3 +129,20 @@ forma-platform/
 ## 8. Commit & PR conventions
 
 Conventional commits (`feat(trainer): double progression increments by gym profile`), small PRs (< 400 lines diff where possible), one concern per PR, screenshots for UI, eval results for agent changes.
+
+---
+
+## 9. Public repository and CI
+
+This repository is **public**. Everything committed, including history, PR text and CI logs, is visible to anyone.
+
+- **Nothing secret in git, ever:** no API keys, tokens, passwords, `.env` files, personal paths or emails, or Apple signing material (`*.p12`, `*.mobileprovision`, `*.cer`, `*.key`, `*.p8`). `.gitignore` only excludes untracked files whose *names* match its patterns: it does not detect secret content in other files, and it does nothing for files already tracked. Check what you stage, and don't force-add ignored files. If a secret is ever committed, stop: it must be rotated and scrubbed from history, not just deleted in a new commit.
+- **Where credentials live:**
+  - **CI credentials** (including future Apple signing keys used by workflows) live in GitHub Actions Secrets (`${{ secrets.* }}`). Never hard-code them in workflow YAML or echo them in logs.
+  - **Deployed runtime secrets** stay out of GitHub. The documented secrets manager holds the database login password and the APNs/VoIP keys (SECURITY.md §3, DEVELOPMENT.md). Other runtime secrets, such as the auth signing keys and provider keys, are supplied to the server at runtime and never reach the app or the repository.
+  - **Local development** uses an untracked `.env` copied from `.env.example`, which holds only throwaway local defaults (DEVELOPMENT.md, "Local database").
+- **No `LICENSE` file** unless the founder asks for one (the default is all rights reserved).
+- **macOS CI uses only standard, free GitHub-hosted runners** (`macos-26` or `macos-latest`). Never use `-large` or `-xlarge` runner labels: they are billed even on public repositories.
+- **macOS workflows run only when needed:** trigger on `workflow_dispatch`, and on `push`/`pull_request` with `paths:` filtered to Swift/iOS sources and to what the build depends on, so unrelated commits don't start macOS builds. Include the workflow's own YAML, `ios-app/**` (sources, `Package.swift`/`Package.resolved`, Xcode project and workspace files, `.xcconfig`), `.swiftlint.yml`, `.swiftformat`, and any Makefile or script the job runs.
+- **Every macOS workflow has a `concurrency` block with `cancel-in-progress: true`**, so rapid pushes cancel superseded runs.
+- **Keep core logic out of SwiftUI and Apple-only frameworks** where practical, so non-UI logic stays modular and testable.
