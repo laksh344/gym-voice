@@ -137,15 +137,24 @@ def test_inconsistent_registries_are_refused(tmp_path: Path, mutation: Any, mess
 
 @pytest.mark.parametrize("env", ["staging", "production"])
 def test_draft_notices_block_deployed_environments(env: str) -> None:
-    registry = load_notices()
-    assert registry.drafts(), "shipped notices are drafts until the founder approves them"
     with pytest.raises(NoticeError, match="draft"):
+        require_servable(REG, env)  # every purpose's current notice is a synthetic draft
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_one_draft_purpose_blocks_deployed_environments(env: str) -> None:
+    approved = {p: [version(V2, material=False)] for p in PURPOSES}
+    approved["memory"] = [version(V2, material=False), version(V3, material=False, status="draft")]
+    registry = registry_with(**approved)  # type: ignore[arg-type]
+    assert registry.drafts() == ["memory"]
+    with pytest.raises(NoticeError, match="memory"):
         require_servable(registry, env)
 
 
 @pytest.mark.parametrize("env", ["local", "test", "ci"])
 def test_draft_notices_are_allowed_in_development(env: str) -> None:
-    require_servable(load_notices(), env)
+    assert REG.drafts()
+    require_servable(REG, env)
 
 
 def test_approved_notices_are_servable_everywhere() -> None:
@@ -165,7 +174,7 @@ def test_app_refuses_to_start_in_production_with_draft_notices(
         **auth_key_settings,
     )
     with pytest.raises(NoticeError, match="draft"):
-        create_app(settings)
+        create_app(settings, notices=synthetic_registry(V1, status="draft"))
 
 
 def test_reconsent_needed_only_after_a_material_notice() -> None:
