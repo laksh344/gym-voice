@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.consent import service
-from app.consent.notices import NoticeRegistry, NoticeVersion, load_notices, text_sha256
+from app.consent.notices import NoticeRegistry, NoticeVersion, synthetic_registry, text_sha256
 from app.consent.publish import publish_notices
 from app.consent.service import Applied, Decided, Decision, Replayed, SessionInactive
 from app.db import user_transaction
@@ -24,7 +24,7 @@ from app.db import user_transaction
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
 V1, V2 = "2026-12-11.1", "2026-12-20.1"
-NOTICES = load_notices()
+NOTICES = synthetic_registry(V1)  # what the fixtures publish
 
 
 @dataclass(frozen=True)

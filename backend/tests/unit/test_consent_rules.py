@@ -19,6 +19,7 @@ from app.consent.notices import (
     catalog_from_rows,
     load_notices,
     require_servable,
+    synthetic_registry,
     text_sha256,
 )
 from app.consent.purposes import (
@@ -34,11 +35,13 @@ from app.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[3]
 V1, V2, V3 = "2026-12-11.1", "2026-12-20.1", "2027-01-05.1"
+# Planning tests use every purpose at V1, independent of the shipped notice text.
+REG = synthetic_registry(V1)
 
 
 def registry_with(**extra_versions: list[NoticeVersion]) -> NoticeRegistry:
-    """The shipped registry, with extra (synthetic) versions appended per purpose."""
-    base = load_notices()
+    """The planning registry, with extra (synthetic) versions appended per purpose."""
+    base = REG
     versions = dict(base.versions)
     texts = dict(base.texts)
     for purpose, entries in extra_versions.items():
@@ -134,15 +137,24 @@ def test_inconsistent_registries_are_refused(tmp_path: Path, mutation: Any, mess
 
 @pytest.mark.parametrize("env", ["staging", "production"])
 def test_draft_notices_block_deployed_environments(env: str) -> None:
-    registry = load_notices()
-    assert registry.drafts(), "shipped notices are drafts until the founder approves them"
     with pytest.raises(NoticeError, match="draft"):
+        require_servable(REG, env)  # every purpose's current notice is a synthetic draft
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_one_draft_purpose_blocks_deployed_environments(env: str) -> None:
+    approved = {p: [version(V2, material=False)] for p in PURPOSES}
+    approved["memory"] = [version(V2, material=False), version(V3, material=False, status="draft")]
+    registry = registry_with(**approved)  # type: ignore[arg-type]
+    assert registry.drafts() == ["memory"]
+    with pytest.raises(NoticeError, match="memory"):
         require_servable(registry, env)
 
 
 @pytest.mark.parametrize("env", ["local", "test", "ci"])
 def test_draft_notices_are_allowed_in_development(env: str) -> None:
-    require_servable(load_notices(), env)
+    assert REG.drafts()
+    require_servable(REG, env)
 
 
 def test_approved_notices_are_servable_everywhere() -> None:
@@ -162,7 +174,7 @@ def test_app_refuses_to_start_in_production_with_draft_notices(
         **auth_key_settings,
     )
     with pytest.raises(NoticeError, match="draft"):
-        create_app(settings)
+        create_app(settings, notices=synthetic_registry(V1, status="draft"))
 
 
 def test_reconsent_needed_only_after_a_material_notice() -> None:
@@ -178,9 +190,6 @@ def test_reconsent_needed_only_after_a_material_notice() -> None:
 
 
 # ------------------------------------------------------------------ planning
-
-
-REG = load_notices()
 
 
 def cur(granted: bool, notice: str = V1) -> Current:
@@ -286,14 +295,13 @@ def test_catalog_rows_are_parsed_and_ordered() -> None:
 
 def test_withdrawing_a_parent_withdraws_its_dependents() -> None:
     current = {"voip_calls": cur(True), "call_recording": cur(True), "memory": cur(True)}
-    calls = REG.versions["voip_calls"][-1].version  # a withdrawal records the current notice
     assert plan_changes(REG, current, [Decision("voip_calls", False)]) == [
-        Change("voip_calls", "withdrawn", calls),
+        Change("voip_calls", "withdrawn", V1),
         Change("call_recording", "withdrawn", V1, cascaded_from="voip_calls"),
     ]
     # A dependent that was never granted is left alone.
     assert plan_changes(REG, {"voip_calls": cur(True)}, [Decision("voip_calls", False)]) == [
-        Change("voip_calls", "withdrawn", calls)
+        Change("voip_calls", "withdrawn", V1)
     ]
 
 
