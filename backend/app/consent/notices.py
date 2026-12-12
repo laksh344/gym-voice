@@ -154,6 +154,27 @@ def load_notices(directory: Path = NOTICE_DIR) -> NoticeRegistry:
     return NoticeRegistry(versions=versions, texts=texts)
 
 
+def synthetic_registry(
+    version: str, *, status: Literal["draft", "approved"] = "draft", material: bool = True
+) -> NoticeRegistry:
+    """Every purpose at one synthetic version (English only), for tests and synthetic runs.
+
+    Tests use it so that revising the shipped notice text never changes test behaviour; the
+    shipped files are checked separately (hash pins, release gate, publishing).
+    """
+    versions: dict[Purpose, tuple[NoticeVersion, ...]] = {}
+    texts: dict[tuple[Purpose, str, Locale], str] = {}
+    for purpose in PURPOSES:
+        text = f"# Synthetic {purpose} notice {version}\n"
+        versions[purpose] = (
+            NoticeVersion(
+                version=version, status=status, material=material, sha256={"en": text_sha256(text)}
+            ),
+        )
+        texts[(purpose, version, "en")] = text
+    return NoticeRegistry(versions=versions, texts=texts)
+
+
 def require_servable(registry: NoticeRegistry, env: str) -> None:
     """Refuse to run with draft notices outside local/test/ci (release gate, D-013)."""
     drafts = registry.drafts()

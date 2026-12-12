@@ -19,6 +19,7 @@ from app.consent.notices import (
     catalog_from_rows,
     load_notices,
     require_servable,
+    synthetic_registry,
     text_sha256,
 )
 from app.consent.purposes import (
@@ -34,11 +35,13 @@ from app.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[3]
 V1, V2, V3 = "2026-12-11.1", "2026-12-20.1", "2027-01-05.1"
+# Planning tests use every purpose at V1, independent of the shipped notice text.
+REG = synthetic_registry(V1)
 
 
 def registry_with(**extra_versions: list[NoticeVersion]) -> NoticeRegistry:
-    """The shipped registry, with extra (synthetic) versions appended per purpose."""
-    base = load_notices()
+    """The planning registry, with extra (synthetic) versions appended per purpose."""
+    base = REG
     versions = dict(base.versions)
     texts = dict(base.texts)
     for purpose, entries in extra_versions.items():
@@ -180,9 +183,6 @@ def test_reconsent_needed_only_after_a_material_notice() -> None:
 # ------------------------------------------------------------------ planning
 
 
-REG = load_notices()
-
-
 def cur(granted: bool, notice: str = V1) -> Current:
     return Current(granted, notice)
 
@@ -286,14 +286,13 @@ def test_catalog_rows_are_parsed_and_ordered() -> None:
 
 def test_withdrawing_a_parent_withdraws_its_dependents() -> None:
     current = {"voip_calls": cur(True), "call_recording": cur(True), "memory": cur(True)}
-    calls = REG.versions["voip_calls"][-1].version  # a withdrawal records the current notice
     assert plan_changes(REG, current, [Decision("voip_calls", False)]) == [
-        Change("voip_calls", "withdrawn", calls),
+        Change("voip_calls", "withdrawn", V1),
         Change("call_recording", "withdrawn", V1, cascaded_from="voip_calls"),
     ]
     # A dependent that was never granted is left alone.
     assert plan_changes(REG, {"voip_calls": cur(True)}, [Decision("voip_calls", False)]) == [
-        Change("voip_calls", "withdrawn", calls)
+        Change("voip_calls", "withdrawn", V1)
     ]
 
 

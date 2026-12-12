@@ -23,6 +23,7 @@ from app.consent.notices import (
     NoticeVersion,
     load_notices,
     require_servable,
+    synthetic_registry,
     text_sha256,
 )
 from app.consent.purposes import PURPOSES
@@ -32,8 +33,7 @@ from app.settings import Settings
 pytestmark = pytest.mark.integration
 
 V1, V2 = "2026-12-11.1", "2026-12-20.1"
-# Each purpose's current shipped version (most are V1; corrected drafts are newer).
-CURRENT = {purpose: load_notices().versions[purpose][-1].version for purpose in PURPOSES}
+NOTICES = synthetic_registry(V1)  # what the fixtures publish and the test app serves
 
 
 def query(dsn: str, sql: str, *args: Any) -> list[asyncpg.Record]:
@@ -48,8 +48,8 @@ def query(dsn: str, sql: str, *args: Any) -> list[asyncpg.Record]:
 
 
 def bumped(purpose: str, *, material: bool, status: str = "approved") -> NoticeRegistry:
-    """The shipped notices plus a newer synthetic version for one purpose."""
-    base = load_notices()
+    """The test notices plus a newer synthetic version for one purpose."""
+    base = NOTICES
     text = f"# Synthetic notice {V2}\n"
     entry = NoticeVersion.model_validate(
         {"version": V2, "status": status, "material": material, "sha256": {"en": text_sha256(text)}}
@@ -61,8 +61,8 @@ def bumped(purpose: str, *, material: bool, status: str = "approved") -> NoticeR
 
 
 def approved_rollout() -> NoticeRegistry:
-    """The shipped drafts kept as history, each followed by an approved current version."""
-    base = load_notices()
+    """Draft V1s kept as history, each followed by an approved current version."""
+    base = NOTICES
     text = f"# Synthetic approved notice {V2}\n"
     entry = NoticeVersion.model_validate(
         {"version": V2, "status": "approved", "material": True, "sha256": {"en": text_sha256(text)}}
@@ -119,7 +119,7 @@ def build_app(
             database_url=SecretStr(url),
             **auth_key_settings,
         )
-        return create_app(settings, apple_keys=apple.keys, notices=notices)
+        return create_app(settings, apple_keys=apple.keys, notices=notices or NOTICES)
 
     return build
 
@@ -189,8 +189,7 @@ def test_everything_starts_off(http: TestClient, sign_in: Callable[..., Client])
     assert list(states) == list(PURPOSES)
     for item in states.values():
         assert item["granted"] is None and item["decided_at"] is None
-        assert item["current_notice_version"] == CURRENT[item["purpose"]]
-        assert not item["reconsent_required"]
+        assert item["current_notice_version"] == V1 and not item["reconsent_required"]
         assert item["group"]
     assert states["transcript_retention"]["depends_on"] == "voice_processing"
     assert states["memory"]["depends_on"] is None
@@ -202,11 +201,35 @@ def test_notices_are_served_by_purpose(http: TestClient, sign_in: Callable[..., 
     assert response.status_code == 200
     notice = response.json()
     assert notice["version"] == V1 and notice["status"] == "draft"
-    assert notice["text"] == load_notices().text("memory", V1, "en")
+    assert notice["text"] == NOTICES.text("memory", V1, "en")
     missing = http.get("/v1/consents/notices/memory?locale=hi", headers=client.headers)
     assert missing.status_code == 404
     assert missing.json()["type"].endswith("notice-locale-unavailable")
     assert http.get("/v1/consents/notices/unknown", headers=client.headers).status_code == 422
+
+
+def test_the_shipped_notices_publish_and_serve(
+    build_app: Callable[..., Any],
+    sign_in: Callable[..., Client],
+    unpublished_consent_dsn: str,
+    publish_notices_to: Callable[..., Any],
+) -> None:
+    """The other tests use synthetic notices; this runs the real files end to end."""
+    shipped = load_notices()
+    published = publish_notices_to(unpublished_consent_dsn, shipped, "test")
+    assert set(published) == {(p, v.version) for p, vs in shipped.versions.items() for v in vs}
+    with TestClient(build_app(unpublished_consent_dsn, shipped)) as http:
+        client = sign_in(http)
+        for purpose in PURPOSES:
+            current = shipped.current(purpose)
+            assert current is not None
+            response = http.get(f"/v1/consents/notices/{purpose}", headers=client.headers)
+            assert response.status_code == 200, (purpose, response.text)
+            assert response.json()["version"] == current.version
+            assert response.json()["text"] == shipped.text(purpose, current.version, "en")
+        memory = shipped.current("memory")
+        assert memory is not None
+        assert client.decide(("memory", True, memory.version)).status_code == 200
 
 
 def test_grant_retry_and_withdraw_are_recorded_and_audited(
@@ -470,10 +493,7 @@ def test_withdrawing_a_parent_withdraws_its_dependents(
     http: TestClient, sign_in: Callable[..., Client], consent_dsn: str
 ) -> None:
     client = sign_in(http)
-    calls = CURRENT["voip_calls"]
-    assert (
-        client.decide(("voip_calls", True, calls), ("call_recording", True, V1)).status_code == 200
-    )
+    assert client.decide(("voip_calls", True, V1), ("call_recording", True, V1)).status_code == 200
     response = client.decide(("voip_calls", False, None))
     assert response.status_code == 200
     states = {i["purpose"]: i for i in response.json()["purposes"]}
@@ -485,7 +505,7 @@ def test_withdrawing_a_parent_withdraws_its_dependents(
         for e in consent_audit(consent_dsn, client.user_id)
         if e["action"] == "consent.withdrawn"
     ]
-    assert {"purpose": "voip_calls", "notice_version": calls, "source": "settings"} in withdrawn
+    assert {"purpose": "voip_calls", "notice_version": V1, "source": "settings"} in withdrawn
     assert {
         "purpose": "call_recording",
         "notice_version": V1,
@@ -629,8 +649,7 @@ def test_minor_notice_change_keeps_consent(
 def test_published_notices_are_immutable(
     fresh_consent_dsn: str, publish_notices_to: Callable[..., Any]
 ) -> None:
-    base = load_notices()
-    versions = dict(base.versions)
+    versions = dict(NOTICES.versions)
     edited = versions["memory"][0].model_copy(update={"sha256": {"en": "0" * 64}})
     versions["memory"] = (edited,)
     with pytest.raises(NoticeError, match="immutable"):

@@ -115,18 +115,26 @@ def migrated_dsn(make_database: Callable[[], str]) -> str:
     return dsn
 
 
+TEST_NOTICE_VERSION = "2026-12-11.1"
+
+
 def publish_notices_sync(dsn: str, registry: Any = None, env: str = "test") -> list[Any]:
-    """Publish consent notice versions as the owner, the way `make db-notices` does."""
+    """Publish consent notice versions as the owner, the way `make db-notices` does.
+
+    Defaults to a synthetic registry (every purpose at one version) so tests don't depend
+    on the shipped notice text; pass `load_notices()` to publish the shipped files.
+    """
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    from app.consent.notices import load_notices
+    from app.consent.notices import synthetic_registry
     from app.consent.publish import publish_notices
 
     async def run() -> list[Any]:
         engine = create_async_engine(dsn.replace("postgresql://", "postgresql+asyncpg://", 1))
         try:
             async with engine.begin() as conn:
-                return await publish_notices(conn, registry or load_notices(), env)
+                notices = registry or synthetic_registry(TEST_NOTICE_VERSION)
+                return await publish_notices(conn, notices, env)
         finally:
             await engine.dispose()
 
